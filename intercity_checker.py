@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """
-Sprawdza wolne miejsca na bezpośrednich połączeniach z mapą miejsc (grm=1)
-dla wybranej trasy (patrz ROUTES/INTERCITY_ROUTE poniżej - domyślnie
-Wrocław Główny -> Kielce), dla 7 kolejnych dni (od jutra), i wysyła jeden
-zbiorczy raport na Telegram, podzielony dzień po dniu. Bez filtrowania po
-godzinie - pokazuje wszystkie bezpośrednie połączenia z mapą miejsc, o
-dowolnej porze. Klasa 2 sprawdzana zawsze, klasa 1 tylko awaryjnie - gdy w
-klasie 2 brak wolnych miejsc. Błędy lecą na Telegram jako czytelny opis
-(patrz zbuduj_wiadomosc_bledu) zamiast surowego tracebacku.
+Sprawdza wolne miejsca na WSZYSTKICH bezpośrednich połączeniach (bez
+przesiadki) dla wybranej trasy (patrz ROUTES/INTERCITY_ROUTE poniżej -
+domyślnie Wrocław Główny -> Kielce), dla 7 kolejnych dni (od jutra), i
+wysyła jeden zbiorczy raport na Telegram, podzielony dzień po dniu. Bez
+filtrowania po godzinie ani po polu "grm" z wyszukiwarki - to pole okazało
+się niewiarygodne (potwierdzone empirycznie 2026-07-28: pociąg z grm=0 miał
+w pełni działającą mapę miejsc), więc próbujemy pobrać skład dla KAŻDEGO
+bezpośredniego połączenia i dopiero brak odpowiedzi z /grm/sklad traktujemy
+jako realny brak danych (patrz wybierz_polaczenia_dnia). Klasa 2 sprawdzana
+zawsze, klasa 1 tylko awaryjnie - gdy w klasie 2 brak wolnych miejsc. Błędy
+lecą na Telegram jako czytelny opis (patrz zbuduj_wiadomosc_bledu) zamiast
+surowego tracebacku.
 
 api-gateway.intercity.pl stoi za Akamai Bot Manager - zwykłe zapytania HTTP
 (bez prawdziwego środowiska przeglądarki) dostają 418 "I'm a teapot", a nawet
@@ -65,7 +69,8 @@ API_BASE = "https://api-gateway.intercity.pl"
 # wieczornej wycinał codziennie jedyny realny pociąg (IC 2606, 07:12), dając
 # pozorne "0 miejsc" przez tydzień (zdiagnozowane 2026-07-27). Na życzenie
 # użytkownika ("olej okno godzinowe") usunięte całkowicie dla obu tras - liczy
-# się tylko bezpośrednie połączenie z mapą miejsc (grm=1), bez względu na porę.
+# się każde bezpośrednie połączenie, bez względu na porę (i bez ufania polu
+# "grm" z wyszukiwarki - patrz wybierz_polaczenia_dnia).
 ROUTES = {
     "WRO_KLC": {
         "nazwa": "Wrocław Główny ⟶ Kielce",
@@ -190,17 +195,22 @@ def search_connections(page, dzien: date) -> list[dict]:
 
 
 def wybierz_polaczenia_dnia(polaczenia: list[dict]) -> list[dict]:
-    """Bezpośrednie połączenia z mapą miejsc (grm=1), bez względu na porę."""
-    bezposrednie_z_mapa = []
-    for p in polaczenia:
-        pociagi = p.get("pociagi", [])
-        if len(pociagi) != 1:
-            continue  # pomijamy połączenia z przesiadką
-        pociag = pociagi[0]
-        if pociag.get("grm") != 1:
-            continue  # brak dostępnej mapy miejsc dla tego pociągu
-        bezposrednie_z_mapa.append(pociag)
-    return bezposrednie_z_mapa
+    """Wszystkie bezpośrednie połączenia (bez przesiadki), bez względu na porę.
+
+    Pole "grm" z wyszukiwarki NIE jest wiarygodnym sygnałem, czy mapa miejsc
+    faktycznie istnieje - potwierdzone empirycznie 2026-07-28: IC 2600 miał
+    grm=0, a /grm/sklad zwrócił dla niego pełne, poprawne dane (i realna
+    strona intercity.pl pokazuje dla niego działającą mapę miejsc). Wcześniejsze
+    filtrowanie po grm==1 po cichu gubiło realne połączenia. Zamiast ufać temu
+    polu, próbujemy pobrać skład dla KAŻDEGO bezpośredniego połączenia - jeśli
+    się nie uda (patrz sprawdz_pociag w main()), traktujemy to jako brak danych
+    dla tego konkretnego pociągu, a nie odsiewamy z góry.
+    """
+    return [
+        p["pociagi"][0]
+        for p in polaczenia
+        if len(p.get("pociagi", [])) == 1  # pomijamy połączenia z przesiadką
+    ]
 
 
 def pobierz_sklad(page, pociag: dict) -> dict:
@@ -501,8 +511,18 @@ def main() -> None:
 
                 polaczenia = search_connections(page, dzien)
                 kandydaci = wybierz_polaczenia_dnia(polaczenia)
-                print(f"    -> {len(kandydaci)} kandydatów (bezpośrednie, grm=1)", flush=True)
-                wyniki = [sprawdz_pociag(page, p_) for p_ in kandydaci]
+                print(f"    -> {len(kandydaci)} bezpośrednich połączeń do sprawdzenia", flush=True)
+                wyniki = []
+                for pociag in kandydaci:
+                    try:
+                        wyniki.append(sprawdz_pociag(page, pociag))
+                    except CheckError as wyjatek:
+                        # "grm" z wyszukiwarki nie jest wiarygodne (patrz
+                        # wybierz_polaczenia_dnia), więc próbujemy każde
+                        # bezpośrednie połączenie - to konkretne faktycznie
+                        # nie ma danych o miejscach, pomijamy TYLKO jego,
+                        # zamiast wywalać cały raport na resztę dni.
+                        print(f"    -> pociąg {pociag['nrPociagu']} bez danych o miejscach: {wyjatek}", flush=True)
                 dni_wyniki.append((dzien, wyniki))
                 context.close()
 
