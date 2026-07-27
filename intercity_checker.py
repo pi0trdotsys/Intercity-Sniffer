@@ -68,6 +68,12 @@ ROUTES = {
         "stacja_przyjazdu": 5100022,   # Kielce Główne (kod EVA/IBNR)
         "grm_stacja_wyjazdu": "5100044",
         "grm_stacja_przyjazdu": "5100143",
+        # Wieczorny dojazd "w sam raz po pracy": sen 00:00-07:00 i praca
+        # 07:00-16:00 - pociąg w tych godzinach jest fizycznie nieosiągalny,
+        # nawet jako "najbliższe dostępne" zastępstwo w wybierz_polaczenia_dnia().
+        "min_godzina": 17,
+        "godzina_dostepny": 16,
+        "opis_godzin": "po 17:00",
     },
     "KLC_WRO": {
         "nazwa": "Kielce ⟶ Wrocław Główny",
@@ -75,6 +81,14 @@ ROUTES = {
         "stacja_przyjazdu": 5100069,   # Wrocław Główny (kod EVA/IBNR)
         "grm_stacja_wyjazdu": "5100143",    # zweryfikowane empirycznie 2026-07-21
         "grm_stacja_przyjazdu": "5100044",  # zweryfikowane empirycznie 2026-07-21
+        # Dla tej relacji istnieje tylko jeden bezpośredni pociąg z mapą miejsc
+        # w ogóle (IC 2606, ok. 7:12) - próg "reachable od 16:00" przeklejony
+        # z trasy wieczornej wycinał go codziennie, dając pozorne "0 miejsc"
+        # (zdiagnozowane i potwierdzone empirycznie 2026-07-27). Użytkownik
+        # poprosił o pełny przedział - żadna godzina nie jest tu filtrowana.
+        "min_godzina": 0,
+        "godzina_dostepny": 0,
+        "opis_godzin": "cała doba",
     },
 }
 
@@ -91,14 +105,9 @@ STACJA_WYJAZDU = _ROUTE["stacja_wyjazdu"]
 STACJA_PRZYJAZDU = _ROUTE["stacja_przyjazdu"]
 GRM_STACJA_WYJAZDU = _ROUTE["grm_stacja_wyjazdu"]
 GRM_STACJA_PRZYJAZDU = _ROUTE["grm_stacja_przyjazdu"]
-
-MIN_GODZINA = 17
-
-# Realna dostępność: sen 00:00-07:00 i praca 07:00-16:00 - pociąg odjeżdżający
-# w tych godzinach jest fizycznie nieosiągalny, nawet jako "najbliższe dostępne"
-# zastępstwo w wybierz_polaczenia_dnia(). Od 16:00 uznajemy, że można teoretycznie
-# zdążyć; MIN_GODZINA (17:00) zostaje preferowanym progiem "w sam raz po pracy".
-GODZINA_DOSTEPNY = 16
+MIN_GODZINA = _ROUTE["min_godzina"]
+GODZINA_DOSTEPNY = _ROUTE["godzina_dostepny"]
+OPIS_GODZIN = _ROUTE["opis_godzin"]
 
 DNI_DO_PRZODU = 7
 MAX_MIEJSC_W_LINII = 12  # ile numerów miejsc pokazać zanim zwiniemy do "+N"
@@ -407,7 +416,7 @@ def formatuj_raport(dni_wyniki: list[tuple[date, list[dict], bool]]) -> str:
     linie = [
         "━━━━━━━━━━━━━━━━━━━━━━",
         "🚄 <b>INTERCITY SNIFFER</b> · raport 7-dniowy",
-        f"{NAZWA_TRASY} · po {MIN_GODZINA}:00",
+        f"{NAZWA_TRASY} · {OPIS_GODZIN}",
         f"🎯 W tym tygodniu łącznie: <b>{total_tygodniowo}</b> wolnych miejsc",
         "━━━━━━━━━━━━━━━━━━━━━━",
         "",
@@ -496,6 +505,28 @@ def zbuduj_wiadomosc_bledu(wyjatek: Exception, pelny_traceback: str) -> str:
     )
 
 
+MAX_PROBY_GOTO = 3  # strona/API bywają chwilowo wolne lub przeciążone - kilka prób zamiast od razu się poddawać
+
+
+def zaladuj_strone(context) -> "Page":
+    """Otwiera ebilet.intercity.pl z retry - pojedynczy Page.goto czasem
+    dostaje Timeout, jeśli strona jest akurat wolna/przeciążona (zaobserwowane
+    2026-07-27), a nie ma powodu poddawać się po jednej nieudanej próbie."""
+    ostatni_blad = None
+    for proba in range(1, MAX_PROBY_GOTO + 1):
+        page = context.new_page()
+        try:
+            page.goto("https://ebilet.intercity.pl/", wait_until="load", timeout=45000)
+            page.wait_for_timeout(5000)
+            return page
+        except Exception as wyjatek:  # noqa: BLE001 - retry na dowolny błąd nawigacji
+            ostatni_blad = wyjatek
+            page.close()
+            if proba < MAX_PROBY_GOTO:
+                time.sleep(5.0 * proba)
+    raise ostatni_blad
+
+
 def main() -> None:
     try:
         with sync_playwright() as p:
@@ -512,15 +543,13 @@ def main() -> None:
                     time.sleep(PAUZA_MIEDZY_DNIAMI)
 
                 context = browser.new_context()
-                page = context.new_page()
                 # Ładujemy prawdziwą stronę, żeby przejść wyzwanie JS Akamai
                 # i dostać świeże, poprawne ciasteczka sensor dla tego dnia.
-                page.goto("https://ebilet.intercity.pl/", wait_until="load", timeout=45000)
-                page.wait_for_timeout(5000)
+                page = zaladuj_strone(context)
 
                 polaczenia = search_connections(page, dzien)
                 kandydaci, fallback = wybierz_polaczenia_dnia(polaczenia)
-                opis = "najbliższe poza oknem" if fallback else f"po {MIN_GODZINA}:00"
+                opis = "najbliższe poza oknem" if fallback else OPIS_GODZIN
                 print(f"    -> {len(kandydaci)} kandydatów (bezpośrednie, grm=1, {opis})", flush=True)
                 wyniki = [sprawdz_pociag(page, p_) for p_ in kandydaci]
                 dni_wyniki.append((dzien, wyniki, fallback))
