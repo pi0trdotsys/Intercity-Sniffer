@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-Sprawdza wolne miejsca na bezpośrednich połączeniach dla wybranej trasy
-(patrz ROUTES/INTERCITY_ROUTE poniżej - domyślnie Wrocław Główny -> Kielce)
-po godzinie MIN_GODZINA, dla 7 kolejnych dni (od jutra), i wysyła jeden
-zbiorczy raport na Telegram, podzielony dzień po dniu. Klasa 2 sprawdzana
-zawsze, klasa 1 tylko awaryjnie - gdy w klasie 2 brak wolnych miejsc. Gdy
-danego dnia brak połączenia po MIN_GODZINA, pokazuje najbliższe osiągalne
-(patrz GODZINA_DOSTEPNY - pociągi w godzinach snu/pracy są odsiane). Błędy
-lecą na Telegram jako czytelny opis (patrz zbuduj_wiadomosc_bledu) zamiast
-surowego tracebacku.
+Sprawdza wolne miejsca na bezpośrednich połączeniach z mapą miejsc (grm=1)
+dla wybranej trasy (patrz ROUTES/INTERCITY_ROUTE poniżej - domyślnie
+Wrocław Główny -> Kielce), dla 7 kolejnych dni (od jutra), i wysyła jeden
+zbiorczy raport na Telegram, podzielony dzień po dniu. Bez filtrowania po
+godzinie - pokazuje wszystkie bezpośrednie połączenia z mapą miejsc, o
+dowolnej porze. Klasa 2 sprawdzana zawsze, klasa 1 tylko awaryjnie - gdy w
+klasie 2 brak wolnych miejsc. Błędy lecą na Telegram jako czytelny opis
+(patrz zbuduj_wiadomosc_bledu) zamiast surowego tracebacku.
 
 api-gateway.intercity.pl stoi za Akamai Bot Manager - zwykłe zapytania HTTP
 (bez prawdziwego środowiska przeglądarki) dostają 418 "I'm a teapot", a nawet
@@ -61,6 +60,12 @@ API_BASE = "https://api-gateway.intercity.pl"
 # korytarz). Jeśli mimo to kiedyś pojawi się CheckError na tym torze, to
 # oznacza że coś się zmieniło po stronie API - zweryfikuj ponownie przez
 # sniffing wyszukiwania Kielce -> Wrocław.
+# Wcześniej obie trasy miały próg "osiągalności" (np. "dopiero od 16:00" dla
+# wieczornej), ale to okazało się kruche: dla KLC_WRO próg przeklejony z trasy
+# wieczornej wycinał codziennie jedyny realny pociąg (IC 2606, 07:12), dając
+# pozorne "0 miejsc" przez tydzień (zdiagnozowane 2026-07-27). Na życzenie
+# użytkownika ("olej okno godzinowe") usunięte całkowicie dla obu tras - liczy
+# się tylko bezpośrednie połączenie z mapą miejsc (grm=1), bez względu na porę.
 ROUTES = {
     "WRO_KLC": {
         "nazwa": "Wrocław Główny ⟶ Kielce",
@@ -68,12 +73,6 @@ ROUTES = {
         "stacja_przyjazdu": 5100022,   # Kielce Główne (kod EVA/IBNR)
         "grm_stacja_wyjazdu": "5100044",
         "grm_stacja_przyjazdu": "5100143",
-        # Wieczorny dojazd "w sam raz po pracy": sen 00:00-07:00 i praca
-        # 07:00-16:00 - pociąg w tych godzinach jest fizycznie nieosiągalny,
-        # nawet jako "najbliższe dostępne" zastępstwo w wybierz_polaczenia_dnia().
-        "min_godzina": 17,
-        "godzina_dostepny": 16,
-        "opis_godzin": "po 17:00",
     },
     "KLC_WRO": {
         "nazwa": "Kielce ⟶ Wrocław Główny",
@@ -81,14 +80,6 @@ ROUTES = {
         "stacja_przyjazdu": 5100069,   # Wrocław Główny (kod EVA/IBNR)
         "grm_stacja_wyjazdu": "5100143",    # zweryfikowane empirycznie 2026-07-21
         "grm_stacja_przyjazdu": "5100044",  # zweryfikowane empirycznie 2026-07-21
-        # Dla tej relacji istnieje tylko jeden bezpośredni pociąg z mapą miejsc
-        # w ogóle (IC 2606, ok. 7:12) - próg "reachable od 16:00" przeklejony
-        # z trasy wieczornej wycinał go codziennie, dając pozorne "0 miejsc"
-        # (zdiagnozowane i potwierdzone empirycznie 2026-07-27). Użytkownik
-        # poprosił o pełny przedział - żadna godzina nie jest tu filtrowana.
-        "min_godzina": 0,
-        "godzina_dostepny": 0,
-        "opis_godzin": "cała doba",
     },
 }
 
@@ -105,9 +96,6 @@ STACJA_WYJAZDU = _ROUTE["stacja_wyjazdu"]
 STACJA_PRZYJAZDU = _ROUTE["stacja_przyjazdu"]
 GRM_STACJA_WYJAZDU = _ROUTE["grm_stacja_wyjazdu"]
 GRM_STACJA_PRZYJAZDU = _ROUTE["grm_stacja_przyjazdu"]
-MIN_GODZINA = _ROUTE["min_godzina"]
-GODZINA_DOSTEPNY = _ROUTE["godzina_dostepny"]
-OPIS_GODZIN = _ROUTE["opis_godzin"]
 
 DNI_DO_PRZODU = 7
 MAX_MIEJSC_W_LINII = 12  # ile numerów miejsc pokazać zanim zwiniemy do "+N"
@@ -171,9 +159,10 @@ def search_connections(page, dzien: date) -> list[dict]:
         "wersja": "1.5.20_desktop",
         "url": (
             f"https://ebilet.intercity.pl/wyszukiwanie?dwyj={dzien_str}"
-            f"&swyj={STACJA_WYJAZDU}&sprzy={STACJA_PRZYJAZDU}&time={MIN_GODZINA:02d}%3A00"
+            f"&swyj={STACJA_WYJAZDU}&sprzy={STACJA_PRZYJAZDU}&time=00%3A00"
             "&przy=0&sprzez=&ticket100=1990&ticket50=&polbez=0"
-        ),
+        ),  # "time" w url to tylko metadana (jak URL frontendu) - dataWyjazdu/dataPrzyjazdu
+            # poniżej i tak obejmują całą dobę, nic tu realnie nie filtruje wyników
         "dataWyjazdu": f"{dzien_str} 00:00:00",
         "dataPrzyjazdu": f"{dzien_str} 23:59:59",
         "stacjaWyjazdu": STACJA_WYJAZDU,
@@ -200,16 +189,8 @@ def search_connections(page, dzien: date) -> list[dict]:
     return data.get("polaczenia", [])
 
 
-def wybierz_polaczenia_dnia(polaczenia: list[dict]) -> tuple[list[dict], bool]:
-    """
-    Najpierw szuka bezpośrednich połączeń z mapą miejsc (grm=1) odjeżdżających
-    po MIN_GODZINA - jak dotychczas. Jeśli takich nie ma wcale danego dnia, ale
-    istnieje inne osiągalne bezpośrednie połączenie z mapą miejsc (poza snem
-    i pracą - patrz GODZINA_DOSTEPNY), wybiera POJEDYNCZE najbliższe czasowo
-    do MIN_GODZINA (może być wcześniej albo później) zamiast zgłaszać brak
-    połączeń. Pociągi odjeżdżające w trakcie snu/pracy są odsiane całkowicie -
-    i tak nie da się na nie zdążyć. Zwraca (kandydaci, czy_to_zastępstwo_poza_oknem).
-    """
+def wybierz_polaczenia_dnia(polaczenia: list[dict]) -> list[dict]:
+    """Bezpośrednie połączenia z mapą miejsc (grm=1), bez względu na porę."""
     bezposrednie_z_mapa = []
     for p in polaczenia:
         pociagi = p.get("pociagi", [])
@@ -219,31 +200,7 @@ def wybierz_polaczenia_dnia(polaczenia: list[dict]) -> tuple[list[dict], bool]:
         if pociag.get("grm") != 1:
             continue  # brak dostępnej mapy miejsc dla tego pociągu
         bezposrednie_z_mapa.append(pociag)
-
-    osiagalne = [
-        p for p in bezposrednie_z_mapa
-        if datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S").hour >= GODZINA_DOSTEPNY
-    ]
-
-    po_progu = [
-        p for p in osiagalne
-        if datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S").hour >= MIN_GODZINA
-    ]
-    if po_progu:
-        return po_progu, False
-
-    if not osiagalne:
-        return [], False
-
-    prog = datetime.strptime(osiagalne[0]["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
-    prog = prog.replace(hour=MIN_GODZINA, minute=0, second=0)
-    najblizszy = min(
-        osiagalne,
-        key=lambda p: abs(
-            (datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S") - prog).total_seconds()
-        ),
-    )
-    return [najblizszy], True
+    return bezposrednie_z_mapa
 
 
 def pobierz_sklad(page, pociag: dict) -> dict:
@@ -339,7 +296,7 @@ def skroc_miejsca(numery: list[str]) -> str:
     return ", ".join(numery)
 
 
-def formatuj_dzien(dzien: date, wyniki: list[dict], fallback: bool = False) -> list[str]:
+def formatuj_dzien(dzien: date, wyniki: list[dict]) -> list[str]:
     nazwa_dnia = DNI_TYGODNIA[dzien.weekday()]
     naglowek = f"📅 <b>{nazwa_dnia} {dzien:%d.%m}</b>"
 
@@ -347,11 +304,6 @@ def formatuj_dzien(dzien: date, wyniki: list[dict], fallback: bool = False) -> l
         return [naglowek, "   <i>— brak bezpośrednich połączeń z mapą miejsc —</i>"]
 
     linie = [naglowek]
-    if fallback:
-        odjazd_fallback = datetime.strptime(wyniki[0]["pociag"]["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
-        linie.append(
-            f"   ⏱️ <i>brak połączenia po {MIN_GODZINA}:00 – najbliższe dostępne, odjazd {odjazd_fallback:%H:%M}</i>"
-        )
     for w in wyniki:
         p = w["pociag"]
         odjazd = datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
@@ -410,19 +362,19 @@ def smaczek(total_tygodniowo: int) -> str:
     return random.choice(pula)
 
 
-def formatuj_raport(dni_wyniki: list[tuple[date, list[dict], bool]]) -> str:
-    total_tygodniowo = sum(_wolne_w_wyniku(w) for _, wyniki, _ in dni_wyniki for w in wyniki)
+def formatuj_raport(dni_wyniki: list[tuple[date, list[dict]]]) -> str:
+    total_tygodniowo = sum(_wolne_w_wyniku(w) for _, wyniki in dni_wyniki for w in wyniki)
 
     linie = [
         "━━━━━━━━━━━━━━━━━━━━━━",
         "🚄 <b>INTERCITY SNIFFER</b> · raport 7-dniowy",
-        f"{NAZWA_TRASY} · {OPIS_GODZIN}",
+        NAZWA_TRASY,
         f"🎯 W tym tygodniu łącznie: <b>{total_tygodniowo}</b> wolnych miejsc",
         "━━━━━━━━━━━━━━━━━━━━━━",
         "",
     ]
-    for dzien, wyniki, fallback in dni_wyniki:
-        linie.extend(formatuj_dzien(dzien, wyniki, fallback))
+    for dzien, wyniki in dni_wyniki:
+        linie.extend(formatuj_dzien(dzien, wyniki))
         linie.append("")
     linie.append(f"<blockquote>{smaczek(total_tygodniowo)}</blockquote>")
     return "\n".join(linie).rstrip()
@@ -548,11 +500,10 @@ def main() -> None:
                 page = zaladuj_strone(context)
 
                 polaczenia = search_connections(page, dzien)
-                kandydaci, fallback = wybierz_polaczenia_dnia(polaczenia)
-                opis = "najbliższe poza oknem" if fallback else OPIS_GODZIN
-                print(f"    -> {len(kandydaci)} kandydatów (bezpośrednie, grm=1, {opis})", flush=True)
+                kandydaci = wybierz_polaczenia_dnia(polaczenia)
+                print(f"    -> {len(kandydaci)} kandydatów (bezpośrednie, grm=1)", flush=True)
                 wyniki = [sprawdz_pociag(page, p_) for p_ in kandydaci]
-                dni_wyniki.append((dzien, wyniki, fallback))
+                dni_wyniki.append((dzien, wyniki))
                 context.close()
 
             browser.close()
