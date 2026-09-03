@@ -224,7 +224,7 @@ def pobierz_sklad(page, pociag: dict) -> dict:
     return json.loads(fetch(page, url))
 
 
-def pobierz_miejsca_wagonu(page, pociag: dict, nr_wagonu: int, schemat: str) -> list[dict]:
+def pobierz_miejsca_wagonu(page, pociag: dict, nr_wagonu: int, schemat: str) -> tuple[list[dict], str]:
     odjazd = datetime.strptime(pociag["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
     przyjazd = datetime.strptime(pociag["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
     url = (
@@ -241,7 +241,7 @@ def pobierz_miejsca_wagonu(page, pociag: dict, nr_wagonu: int, schemat: str) -> 
             "gdzie": gdzie.strip(),
             "wolne": status == "1",
         })
-    return miejsca
+    return miejsca, svg_text
 
 
 def pobierz_wolne_dla_wagonow(page, pociag: dict, numery_wagonow: list[int],
@@ -253,13 +253,14 @@ def pobierz_wolne_dla_wagonow(page, pociag: dict, numery_wagonow: list[int],
         schemat = wagony_schemat.get(str(nr_wagonu))
         if not schemat:
             continue
-        miejsca = pobierz_miejsca_wagonu(page, pociag, nr_wagonu, schemat)
+        miejsca, svg_text = pobierz_miejsca_wagonu(page, pociag, nr_wagonu, schemat)
         wolne = [m["numer"] for m in miejsca if m["wolne"]]
         if wolne:
             wynik.append({
                 "wagon": nr_wagonu,
                 "klasa": miejsca[0]["klasa"] if miejsca else "?",
                 "wolne_miejsca": wolne,
+                "svg": svg_text,  # do wizualnej mapy miejsc, patrz renderuj_mape_pociagu()
             })
     return wynik
 
@@ -429,6 +430,77 @@ def wyslij_telegram(tekst: str, uzyj_html: bool = True) -> None:
                 time.sleep(5.0 * proba)
 
 
+def wyslij_zdjecie_telegram(dane_obrazu: bytes, podpis: str) -> None:
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    chat_id = os.environ["TELEGRAM_CHAT_ID"]
+    for proba in range(1, 4):
+        try:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{token}/sendPhoto",
+                data={"chat_id": chat_id, "caption": podpis[:1024]},
+                files={"photo": ("mapa_miejsc.png", dane_obrazu, "image/png")},
+                timeout=30,
+                proxies={"http": None, "https": None},
+            )
+            resp.raise_for_status()
+            return
+        except requests.exceptions.RequestException:
+            if proba == 3:
+                raise
+            time.sleep(5.0 * proba)
+
+
+def renderuj_mape_pociagu(context, wagony: list[dict], tytul: str) -> bytes:
+    """Składa surowe SVG mapy miejsc (dokładnie te, które pokazuje prawdziwa
+    strona intercity.pl - okna, korytarz, WC, bagaż/rowery) z kilku wagonów
+    w jeden obrazek PNG, renderując je w tej samej (już zalogowanej sesją
+    Akamai) przeglądarce. SVG odwołuje się do zewnętrznych ikon miejsc
+    (img.intercity.pl/grm/*.png) - stąd wait_for_load_state, żeby zdążyły
+    się doładować przed zrzutem ekranu."""
+    czesci = [
+        "<!DOCTYPE html><html><head><style>",
+        "body{margin:0;padding:14px;font-family:sans-serif;background:#fff}",
+        "svg{display:block;margin-bottom:14px}",
+        ".tytul{font-size:16px;font-weight:700;margin-bottom:12px;color:#111}",
+        ".etykieta{font-size:12px;color:#555;margin:4px 0}",
+        "</style></head><body>",
+        f'<div class="tytul">{html.escape(tytul)}</div>',
+    ]
+    for wg in wagony:
+        czesci.append(f'<div class="etykieta">Wagon {wg["wagon"]} (kl. {wg["klasa"]})</div>')
+        czesci.append(wg["svg"])
+    czesci.append("</body></html>")
+
+    strona = context.new_page()
+    try:
+        strona.set_content("".join(czesci))
+        strona.wait_for_load_state("networkidle", timeout=15000)
+        return strona.screenshot(full_page=True)
+    finally:
+        strona.close()
+
+
+def wyslij_mape_pociagu(context, wynik: dict, dzien: date) -> None:
+    """Renderuje i wysyła obrazek mapy miejsc dla jednego pociągu (klasa 2,
+    a jeśli tam pusto - klasa 1 awaryjnie, zgodnie z tym co i tak pokazuje
+    tekstowy raport). Nic nie wysyła, jeśli oba są puste (brak wolnych miejsc
+    w ogóle) - nie ma czego pokazywać."""
+    wagony = wynik["klasa2"] or wynik["klasa1_awaryjnie"]
+    if not wagony:
+        return
+
+    p = wynik["pociag"]
+    odjazd = datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
+    przyjazd = datetime.strptime(p["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
+    nazwa_dnia = DNI_TYGODNIA[dzien.weekday()]
+    tytul = (
+        f"{nazwa_dnia} {dzien:%d.%m} · {p['kategoriaPociagu']} {p['nrPociagu']} {wynik['pojazd']} "
+        f"· {odjazd:%H:%M}→{przyjazd:%H:%M}"
+    )
+    png = renderuj_mape_pociagu(context, wagony, tytul)
+    wyslij_zdjecie_telegram(png, tytul)
+
+
 # Rozpoznawanie najpopularniejszych błędów, żeby raport na Telegramie mówił
 # ludzkim językiem zamiast tylko wypluwać surowy traceback. Nierozpoznany
 # błąd i tak dostaje czytelny nagłówek + skrócony traceback w <pre> do debugowania.
@@ -515,7 +587,7 @@ def main() -> None:
                 wyniki = []
                 for pociag in kandydaci:
                     try:
-                        wyniki.append(sprawdz_pociag(page, pociag))
+                        wynik = sprawdz_pociag(page, pociag)
                     except CheckError as wyjatek:
                         # "grm" z wyszukiwarki nie jest wiarygodne (patrz
                         # wybierz_polaczenia_dnia), więc próbujemy każde
@@ -523,6 +595,12 @@ def main() -> None:
                         # nie ma danych o miejscach, pomijamy TYLKO jego,
                         # zamiast wywalać cały raport na resztę dni.
                         print(f"    -> pociąg {pociag['nrPociagu']} bez danych o miejscach: {wyjatek}", flush=True)
+                        continue
+                    wyniki.append(wynik)
+                    try:
+                        wyslij_mape_pociagu(context, wynik, dzien)
+                    except Exception as wyjatek:  # noqa: BLE001 - obrazek to dodatek, brak jednego nie może zepsuć raportu
+                        print(f"    -> nie udało się wysłać mapy miejsc dla pociągu {pociag['nrPociagu']}: {wyjatek}", flush=True)
                 dni_wyniki.append((dzien, wyniki))
                 context.close()
 
