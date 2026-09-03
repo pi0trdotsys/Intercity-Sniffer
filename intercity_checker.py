@@ -26,6 +26,12 @@ Ten sam skrypt obsługuje dwie relacje (patrz ROUTES) - uruchomiony dwa razy
 dziennie o różnych porach, dla dwóch różnych tras, pełni też rolę heartbeatu:
 dwa oddzielne powiadomienia w ciągu doby potwierdzają, że automatyzacja żyje.
 
+Raport zostaje jedną wiadomością tekstową (szybki rzut oka to główny cel -
+szczegóły typu konkretne numery miejsc i tak trzeba sprawdzić w apce
+Intercity), ale każdy wagon dostaje kompaktowy pasek zapełnienia z emoji
+(patrz pasek_zapelnienia()) zamiast suchej listy numerów - to jest cała
+"grafika" w tym raporcie, celowo bez osobnych zdjęć/dokumentów.
+
 Konfiguracja przez zmienne środowiskowe:
     TELEGRAM_BOT_TOKEN
     TELEGRAM_CHAT_ID
@@ -103,7 +109,6 @@ GRM_STACJA_WYJAZDU = _ROUTE["grm_stacja_wyjazdu"]
 GRM_STACJA_PRZYJAZDU = _ROUTE["grm_stacja_przyjazdu"]
 
 DNI_DO_PRZODU = 7
-MAX_MIEJSC_W_LINII = 12  # ile numerów miejsc pokazać zanim zwiniemy do "+N"
 PAUZA_MIEDZY_ZAPYTANIAMI = 0.5  # sekundy - żeby nie walić API seriami
 PAUZA_MIEDZY_DNIAMI = 2.0  # sekundy - przerwa przed startem sesji dla kolejnego dnia
 
@@ -224,7 +229,7 @@ def pobierz_sklad(page, pociag: dict) -> dict:
     return json.loads(fetch(page, url))
 
 
-def pobierz_miejsca_wagonu(page, pociag: dict, nr_wagonu: int, schemat: str) -> tuple[list[dict], str]:
+def pobierz_miejsca_wagonu(page, pociag: dict, nr_wagonu: int, schemat: str) -> list[dict]:
     odjazd = datetime.strptime(pociag["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
     przyjazd = datetime.strptime(pociag["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
     url = (
@@ -241,7 +246,7 @@ def pobierz_miejsca_wagonu(page, pociag: dict, nr_wagonu: int, schemat: str) -> 
             "gdzie": gdzie.strip(),
             "wolne": status == "1",
         })
-    return miejsca, svg_text
+    return miejsca
 
 
 def pobierz_wolne_dla_wagonow(page, pociag: dict, numery_wagonow: list[int],
@@ -253,14 +258,14 @@ def pobierz_wolne_dla_wagonow(page, pociag: dict, numery_wagonow: list[int],
         schemat = wagony_schemat.get(str(nr_wagonu))
         if not schemat:
             continue
-        miejsca, svg_text = pobierz_miejsca_wagonu(page, pociag, nr_wagonu, schemat)
+        miejsca = pobierz_miejsca_wagonu(page, pociag, nr_wagonu, schemat)
         wolne = [m["numer"] for m in miejsca if m["wolne"]]
         if wolne:
             wynik.append({
                 "wagon": nr_wagonu,
                 "klasa": miejsca[0]["klasa"] if miejsca else "?",
                 "wolne_miejsca": wolne,
-                "svg": svg_text,  # do wizualnej mapy miejsc, patrz renderuj_mape_pociagu()
+                "wszystkie_miejsca": len(miejsca),  # do paska zapełnienia, patrz pasek_zapelnienia()
             })
     return wynik
 
@@ -292,49 +297,35 @@ def sprawdz_pociag(page, pociag: dict) -> dict:
     }
 
 
-def wskaznik(total: int) -> str:
-    if total == 0:
-        return "🔴"
-    if total < 5:
-        return "🟡"
-    return "🟢"
+def kolor_zapelnienia(udzial_wolnych: float) -> str:
+    """Jeden spójny system barw dla całego raportu (wskaźnik pociągu i pasek
+    każdego wagonu) - kolor mówi "jak bardzo warto" (dużo wolnych = zielono,
+    mało = czerwono), długość paska mówi "ile dokładnie". Celowo ten sam,
+    jednoznaczny zestaw kwadracików (🟩🟨🟧🟥⬜) wszędzie, żeby raport czytał
+    się jednym rzutem oka, a nie jako zbiór osobnych stylów per wagon."""
+    if udzial_wolnych >= 0.5:
+        return "🟩"
+    if udzial_wolnych >= 0.2:
+        return "🟨"
+    if udzial_wolnych > 0:
+        return "🟧"
+    return "🟥"
 
 
-def skroc_miejsca(numery: list[str]) -> str:
-    if len(numery) > MAX_MIEJSC_W_LINII:
-        pokazane = ", ".join(numery[:MAX_MIEJSC_W_LINII])
-        return f"{pokazane} <i>+{len(numery) - MAX_MIEJSC_W_LINII}</i>"
-    return ", ".join(numery)
+DLUGOSC_PASKA = 10
 
 
-def formatuj_dzien(dzien: date, wyniki: list[dict]) -> list[str]:
-    nazwa_dnia = DNI_TYGODNIA[dzien.weekday()]
-    naglowek = f"📅 <b>{nazwa_dnia} {dzien:%d.%m}</b>"
-
-    if not wyniki:
-        return [naglowek, "   <i>— brak bezpośrednich połączeń z mapą miejsc —</i>"]
-
-    linie = [naglowek]
-    for w in wyniki:
-        p = w["pociag"]
-        odjazd = datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
-        przyjazd = datetime.strptime(p["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
-        linie.append(
-            f"   🚄 <b>{p['kategoriaPociagu']} {p['nrPociagu']}</b> {w['pojazd']}"
-            f"  <code>{odjazd:%H:%M}→{przyjazd:%H:%M}</code>"
-        )
-
-        total_k2 = sum(len(x["wolne_miejsca"]) for x in w["klasa2"])
-        linie.append(f"      {wskaznik(total_k2)} klasa 2: <b>{total_k2}</b> wolnych")
-        for wg in w["klasa2"]:
-            linie.append(f"        ↳ wagon {wg['wagon']}: <code>{skroc_miejsca(wg['wolne_miejsca'])}</code>")
-
-        if w["klasa1_awaryjnie"]:
-            total_k1 = sum(len(x["wolne_miejsca"]) for x in w["klasa1_awaryjnie"])
-            linie.append(f"      ⚠️ <i>klasa 1 (awaryjnie)</i>: <b>{total_k1}</b> wolnych")
-            for wg in w["klasa1_awaryjnie"]:
-                linie.append(f"        ↳ wagon {wg['wagon']}: <code>{skroc_miejsca(wg['wolne_miejsca'])}</code>")
-    return linie
+def pasek_zapelnienia(wolne: int, wszystkie: int) -> str:
+    """Kompaktowa graficzna reprezentacja zapełnienia wagonu - zamiast listy
+    numerów miejsc (to poziom szczegółu, po który i tak trzeba by wejść do
+    apki Intercity). Kolor wypełnionych segmentów zależy od udziału wolnych
+    miejsc (patrz kolor_zapelnienia), długość - od dokładnej proporcji."""
+    if wszystkie <= 0:
+        return "⬜" * DLUGOSC_PASKA
+    udzial = wolne / wszystkie
+    pelne = max(0, min(DLUGOSC_PASKA, round(udzial * DLUGOSC_PASKA)))
+    kolor = kolor_zapelnienia(udzial)
+    return kolor * pelne + "⬜" * (DLUGOSC_PASKA - pelne)
 
 
 def _wolne_w_wyniku(w: dict) -> int:
@@ -371,6 +362,40 @@ def smaczek(total_tygodniowo: int) -> str:
     else:
         pula = SMACZKI_DUZO
     return random.choice(pula)
+
+
+def formatuj_dzien(dzien: date, wyniki: list[dict]) -> list[str]:
+    nazwa_dnia = DNI_TYGODNIA[dzien.weekday()]
+    naglowek = f"📅 <b>{nazwa_dnia} {dzien:%d.%m}</b>"
+
+    if not wyniki:
+        return [naglowek, "   <i>— brak bezpośrednich połączeń z mapą miejsc —</i>"]
+
+    linie = [naglowek]
+    for w in wyniki:
+        p = w["pociag"]
+        odjazd = datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
+        przyjazd = datetime.strptime(p["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
+        linie.append(
+            f"   🚄 <b>{p['kategoriaPociagu']} {p['nrPociagu']}</b> {w['pojazd']}"
+            f"  <code>{odjazd:%H:%M}→{przyjazd:%H:%M}</code>"
+        )
+
+        total_k2 = sum(len(x["wolne_miejsca"]) for x in w["klasa2"])
+        pojemnosc_k2 = sum(x["wszystkie_miejsca"] for x in w["klasa2"])
+        kolor_k2 = kolor_zapelnienia(total_k2 / pojemnosc_k2 if pojemnosc_k2 else 0)
+        linie.append(f"      {kolor_k2} klasa 2: <b>{total_k2}</b> wolnych")
+        for wg in w["klasa2"]:
+            pasek = pasek_zapelnienia(len(wg["wolne_miejsca"]), wg["wszystkie_miejsca"])
+            linie.append(f"        ↳ wagon {wg['wagon']}: {pasek} <code>{len(wg['wolne_miejsca'])}/{wg['wszystkie_miejsca']}</code>")
+
+        if w["klasa1_awaryjnie"]:
+            total_k1 = sum(len(x["wolne_miejsca"]) for x in w["klasa1_awaryjnie"])
+            linie.append(f"      ⚠️ <i>klasa 1 (awaryjnie)</i>: <b>{total_k1}</b> wolnych")
+            for wg in w["klasa1_awaryjnie"]:
+                pasek = pasek_zapelnienia(len(wg["wolne_miejsca"]), wg["wszystkie_miejsca"])
+                linie.append(f"        ↳ wagon {wg['wagon']}: {pasek} <code>{len(wg['wolne_miejsca'])}/{wg['wszystkie_miejsca']}</code>")
+    return linie
 
 
 def formatuj_raport(dni_wyniki: list[tuple[date, list[dict]]]) -> str:
@@ -428,77 +453,6 @@ def wyslij_telegram(tekst: str, uzyj_html: bool = True) -> None:
                 if proba == 3:
                     raise
                 time.sleep(5.0 * proba)
-
-
-def wyslij_zdjecie_telegram(dane_obrazu: bytes, podpis: str) -> None:
-    token = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
-    for proba in range(1, 4):
-        try:
-            resp = requests.post(
-                f"https://api.telegram.org/bot{token}/sendPhoto",
-                data={"chat_id": chat_id, "caption": podpis[:1024]},
-                files={"photo": ("mapa_miejsc.png", dane_obrazu, "image/png")},
-                timeout=30,
-                proxies={"http": None, "https": None},
-            )
-            resp.raise_for_status()
-            return
-        except requests.exceptions.RequestException:
-            if proba == 3:
-                raise
-            time.sleep(5.0 * proba)
-
-
-def renderuj_mape_pociagu(context, wagony: list[dict], tytul: str) -> bytes:
-    """Składa surowe SVG mapy miejsc (dokładnie te, które pokazuje prawdziwa
-    strona intercity.pl - okna, korytarz, WC, bagaż/rowery) z kilku wagonów
-    w jeden obrazek PNG, renderując je w tej samej (już zalogowanej sesją
-    Akamai) przeglądarce. SVG odwołuje się do zewnętrznych ikon miejsc
-    (img.intercity.pl/grm/*.png) - stąd wait_for_load_state, żeby zdążyły
-    się doładować przed zrzutem ekranu."""
-    czesci = [
-        "<!DOCTYPE html><html><head><style>",
-        "body{margin:0;padding:14px;font-family:sans-serif;background:#fff}",
-        "svg{display:block;margin-bottom:14px}",
-        ".tytul{font-size:16px;font-weight:700;margin-bottom:12px;color:#111}",
-        ".etykieta{font-size:12px;color:#555;margin:4px 0}",
-        "</style></head><body>",
-        f'<div class="tytul">{html.escape(tytul)}</div>',
-    ]
-    for wg in wagony:
-        czesci.append(f'<div class="etykieta">Wagon {wg["wagon"]} (kl. {wg["klasa"]})</div>')
-        czesci.append(wg["svg"])
-    czesci.append("</body></html>")
-
-    strona = context.new_page()
-    try:
-        strona.set_content("".join(czesci))
-        strona.wait_for_load_state("networkidle", timeout=15000)
-        return strona.screenshot(full_page=True)
-    finally:
-        strona.close()
-
-
-def wyslij_mape_pociagu(context, wynik: dict, dzien: date) -> None:
-    """Renderuje i wysyła obrazek mapy miejsc dla jednego pociągu (klasa 2,
-    a jeśli tam pusto - klasa 1 awaryjnie, zgodnie z tym co i tak pokazuje
-    tekstowy raport). Nic nie wysyła, jeśli oba są puste (brak wolnych miejsc
-    w ogóle) - nie ma czego pokazywać."""
-    wagony = wynik["klasa2"] or wynik["klasa1_awaryjnie"]
-    if not wagony:
-        return
-
-    p = wynik["pociag"]
-    odjazd = datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
-    przyjazd = datetime.strptime(p["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
-    nazwa_dnia = DNI_TYGODNIA[dzien.weekday()]
-    tytul = (
-        f"{nazwa_dnia} {dzien:%d.%m} · {p['kategoriaPociagu']} {p['nrPociagu']} {wynik['pojazd']} "
-        f"· {odjazd:%H:%M}→{przyjazd:%H:%M}"
-    )
-    png = renderuj_mape_pociagu(context, wagony, tytul)
-    wyslij_zdjecie_telegram(png, tytul)
 
 
 # Rozpoznawanie najpopularniejszych błędów, żeby raport na Telegramie mówił
@@ -597,10 +551,6 @@ def main() -> None:
                         print(f"    -> pociąg {pociag['nrPociagu']} bez danych o miejscach: {wyjatek}", flush=True)
                         continue
                     wyniki.append(wynik)
-                    try:
-                        wyslij_mape_pociagu(context, wynik, dzien)
-                    except Exception as wyjatek:  # noqa: BLE001 - obrazek to dodatek, brak jednego nie może zepsuć raportu
-                        print(f"    -> nie udało się wysłać mapy miejsc dla pociągu {pociag['nrPociagu']}: {wyjatek}", flush=True)
                 dni_wyniki.append((dzien, wyniki))
                 context.close()
 
