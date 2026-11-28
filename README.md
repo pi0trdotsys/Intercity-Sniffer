@@ -1,6 +1,6 @@
 # Intercity Sniffer
 
-> Unofficial seat-availability watcher for [intercity.pl](https://www.intercity.pl). Reverse-engineered API, headed-browser bypass, one Telegram message twice a day.
+> Unofficial seat-availability watcher for [intercity.pl](https://www.intercity.pl). One Telegram message a day: can you ride Wrocław ⟷ Kielce, and is it time to buy?
 
 <div align="center">
 
@@ -8,31 +8,43 @@
 ![python](https://img.shields.io/badge/python-3.12%2B-black?style=flat-square)
 ![engine](https://img.shields.io/badge/engine-Playwright-black?style=flat-square)
 ![deploy](https://img.shields.io/badge/deploy-systemd-black?style=flat-square)
-[![commit](https://img.shields.io/github/last-commit/pi0trdotsys/intercity-sniffer?style=flat-square&color=black)](https://github.com/pi0trdotsys/intercity-sniffer/commits/main)
+[![commit](https://img.shields.io/github/last-commit/pi0trdotsys/Intercity-Sniffer?style=flat-square&color=black)](https://github.com/pi0trdotsys/Intercity-Sniffer/commits/main)
 
 </div>
 
 <br>
 
 ```
-ebilet.intercity.pl ──▶ headed Chromium ──▶ intercity_checker.py ──▶ Telegram
-     ▲                    (Playwright)         reverse-engineered
-     └── intercity_sniff.py (mitmproxy)              API calls
+your phone ──location──▶ Telegram ◀── intercity_checker.py ◀── headed Chromium ◀── ebilet.intercity.pl
+                                            (direction)         (Playwright)       (reverse-engineered API)
 ```
 
 ## What it does
 
-Checks direct trains 7 days out, on two routes, twice daily — and sends one compact Telegram message per run. No seat numbers, no scrolling through a seat picker: each wagon gets a 10-segment bar, colored by how empty it is.
+Answers one question once a day — *can I take the train that day, and should I buy now?* — aimed at weekends and holidays, when everyone travels and seats (and cheap fares) vanish from day one of sales.
+
+- **The first line is the answer**, so it shows in the notification preview.
+- **Direction follows you.** Share your location with the bot (or send `/wro`, `/klc`) and it reports the way you actually need to go: in Wrocław → to Kielce, in Kielce → back. Only the city and a timestamp are stored, never coordinates. No location (or older than 14 days): both directions.
+- **Looks as far ahead as you can buy.** Sales open exactly 30 days before departure. It checks the next 3 days plus every Friday–Sunday and holiday in that window — where seats run out.
+- **Knows the calendar.** Polish holidays, long weekends (bridge days included) and when sales open for the next one.
 
 ```
-📅 CZW 10.09
-   🚄 IC 6206 STRYJEŃSKA  18:05→21:20
-      🟩 klasa 2: 120 wolnych
-        ↳ wagon 2:  🟨🟨🟨🟨🟨⬜⬜⬜⬜⬜  21/46
-        ↳ wagon 3:  🟩🟩🟩🟩🟩🟩⬜⬜⬜⬜  36/56
+🔥 Wrocław → Kielce: kup bilet na PT 04.12 — zostało 7 miejsc (3% wolnych)
+
+Weekendy i święta
+PT 04.12  09:22 🟩 129 · 18:04 🟧 7 · 20:39 🟨 30
+SOB 05.12  08:45 🟩 147 · 17:34 🟨 56
+CZW 24.12 🎉 Wigilia  10:03 🟨 106 · 18:04 🟩 200
+
+🛒 Sprzedaż rusza
+za 3 dni (01.12) · Nowy Rok: 31.12–03.01
 ```
 
-**🟩 ≥50% free · 🟨 ≥20% · 🟧 some · 🟥 none** — same color language for the wagon bar and the train-level indicator above it. One glance, no reading required.
+**🟩 ≥50% free · 🟨 ≥20% · 🟧 some left, buy now · 🟥 none** — the number is free 2nd-class seats on that train. A day counts as fine if *any* train has room; on holidays, even 🟨 means "buy".
+
+## Telling it where you are
+
+In the bot's chat: 📎 → **Location** (one-off, or live), or just type `/wro` / `/klc`. It's read at the next run and remembered, so one tap on arrival is enough.
 
 ## Why this isn't a weekend scraper
 
@@ -44,16 +56,7 @@ A few things learned the hard way, now baked in:
 - **The search endpoint's `grm` flag lies.** It's supposed to mean "seat map available." Confirmed empirically that it doesn't — a train flagged `grm=0` had a fully working seat map. Every direct connection is attempted now; the flag is ignored.
 - **Cloud IPs don't work.** GitHub Actions runners get blocked at the network level regardless of the headless workaround — the workflow stays in this repo for manual testing only, disabled as a schedule.
 - **Errors read like a person wrote them.** Akamai block, DNS hiccup, timeout, malformed API response — each gets a plain-language line on Telegram instead of a raw traceback.
-- **Two routes, one script, free heartbeat.** `WRO_KLC` (Wrocław Główny → Kielce, evening) and `KLC_WRO` (Kielce → Wrocław Główny, morning) run ~12h apart. Two silences in a row means something's actually wrong.
-
-## Routes
-
-| `INTERCITY_ROUTE` | Direction | Runs at |
-|---|---|---|
-| `WRO_KLC` *(default)* | Wrocław Główny → Kielce | 20:00 |
-| `KLC_WRO` | Kielce → Wrocław Główny | 08:00 |
-
-Add a new one in the `ROUTES` dict at the top of `intercity_checker.py` — EVA/IBNR station codes transfer directly; GRM (seat-reservation subsystem) codes need a manual sniff to confirm.
+- **Don't over-ask.** A broken day (timeout, block) is marked `brak danych` instead of sinking the whole report; it fails loudly only if *no* day worked. Plain-language errors on Telegram, bot token masked.
 
 ## Running it
 
@@ -62,18 +65,19 @@ pip install -r requirements.txt
 playwright install chromium
 
 TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... python3 intercity_checker.py
-TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... INTERCITY_ROUTE=KLC_WRO python3 intercity_checker.py
+python3 intercity_checker.py --dry-run --kierunek OBA   # print both directions, send nothing
 ```
 
-Needs a real (or virtual) display — `xvfb-run` on a headless Linux box works identically to a physical screen, headless Chromium does not.
+Needs a real (or virtual) display — `xvfb-run` on a headless Linux box works identically to a physical screen, headless Chromium does not. Routes live in the `ROUTES` dict; EVA/IBNR station codes transfer directly, GRM (seat-reservation) codes need a manual sniff.
 
 ## Deployment
 
-Runs on an always-on Linux box via `systemd --user` timers (`~/.config/systemd/user/intercity-sniffer-{wro-klc,klc-wro}.{service,timer}`), triggered through `xvfb-run`. Timezone is pinned explicitly per timer (`OnCalendar=... Europe/Warsaw`) rather than relying on the host's — correct through DST either way, independent of what timezone the machine itself runs in.
+One `systemd --user` timer on an always-on Linux box, daily 08:00 (`deploy/`), via `xvfb-run`. The timezone is pinned in the timer (`Europe/Warsaw`), so DST is handled regardless of the host's zone.
 
 ```bash
-systemctl --user enable --now intercity-sniffer-wro-klc.timer intercity-sniffer-klc-wro.timer
-sudo loginctl enable-linger $USER   # keep the timers alive without a login session
+cp deploy/intercity-sniffer.{service,timer} ~/.config/systemd/user/
+systemctl --user enable --now intercity-sniffer.timer
+sudo loginctl enable-linger $USER   # keep the timer alive without a login session
 ```
 
 ## Disclaimer

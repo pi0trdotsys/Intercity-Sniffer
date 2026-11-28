@@ -1,0 +1,11 @@
+[Unit]
+Description=Intercity Sniffer - raport dostepnosci miejsc (kierunek wg lokalizacji)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/intercity-sniffer
+EnvironmentFile=%h/intercity-sniffer/telegram.env
+# xvfb-run daje Chromium wirtualny ekran - headless jest blokowany przez intercity.pl
+ExecStart=/usr/bin/xvfb-run -a %h/intercity-sniffer/venv/bin/python3 %h/intercity-sniffer/intercity_checker.py

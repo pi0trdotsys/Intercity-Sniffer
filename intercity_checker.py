@@ -1,49 +1,58 @@
 #!/usr/bin/env python3
 """
-Sprawdza wolne miejsca na WSZYSTKICH bezpośrednich połączeniach (bez
-przesiadki) dla wybranej trasy (patrz ROUTES/INTERCITY_ROUTE poniżej -
-domyślnie Wrocław Główny -> Kielce), dla 7 kolejnych dni (od jutra), i
-wysyła jeden zbiorczy raport na Telegram, podzielony dzień po dniu. Bez
-filtrowania po godzinie ani po polu "grm" z wyszukiwarki - to pole okazało
+Kierunkowy raport dostępności miejsc w bezpośrednich pociągach Intercity
+Wrocław Główny <-> Kielce. Odpowiada na jedno pytanie: "czy mogę pojechać w
+dany dzień i czy już czas kupić bilet?" - zwłaszcza na weekendy i święta,
+kiedy wszyscy jadą, a miejsca (i tanie taryfy) znikają od pierwszego dnia
+sprzedaży.
+
+Kierunek wynika z lokalizacji użytkownika (patrz lokalizacja.py): we
+Wrocławiu sprawdzamy Wrocław -> Kielce, w Kielcach - powrót. Bez świeżej
+lokalizacji raport pokazuje oba kierunki.
+
+Horyzont to okno przedsprzedaży (30 dni, patrz kalendarz.py), ale nie każdy
+dzień: sprawdzamy najbliższe dni oraz weekendy i święta - tam miejsca się
+kończą, a każdy dzień to kilkadziesiąt zapytań do API. Wiadomość zaczyna się
+od werdyktu (widać go w podglądzie powiadomienia), niżej są dni z godzinami
+odjazdów i kolorem zapełnienia 2. klasy, a na końcu zapowiedź startu
+sprzedaży na nadchodzące długie weekendy.
+
+Bez filtrowania po godzinie i po polu "grm" z wyszukiwarki - to pole okazało
 się niewiarygodne (potwierdzone empirycznie 2026-07-28: pociąg z grm=0 miał
 w pełni działającą mapę miejsc), więc próbujemy pobrać skład dla KAŻDEGO
-bezpośredniego połączenia i dopiero brak odpowiedzi z /grm/sklad traktujemy
-jako realny brak danych (patrz wybierz_polaczenia_dnia). Klasa 2 sprawdzana
-zawsze, klasa 1 tylko awaryjnie - gdy w klasie 2 brak wolnych miejsc. Błędy
-lecą na Telegram jako czytelny opis (patrz zbuduj_wiadomosc_bledu) zamiast
-surowego tracebacku.
+bezpośredniego połączenia, a brak odpowiedzi z /grm/sklad traktujemy jako
+brak danych dla tego jednego pociągu. Klasa 2 liczona zawsze, klasa 1 tylko
+awaryjnie - gdy w klasie 2 zero wolnych miejsc.
+
+Raport to jedna wiadomość tekstowa: ma dać szybki rzut oka, a nie zastąpić
+wybór miejsca w apce Intercity. Próby ze zdjęciami map miejsc i paskami per
+wagon zostały świadomie wycofane (patrz historia git).
 
 api-gateway.intercity.pl stoi za Akamai Bot Manager - zwykłe zapytania HTTP
 (bez prawdziwego środowiska przeglądarki) dostają 418 "I'm a teapot", a nawet
 headless Chromium (także --headless=new) jest blokowany/zawieszany na
 ebilet.intercity.pl. Dlatego wszystkie zapytania do intercity.pl wykonujemy
 jako fetch() z wnętrza prawdziwego, WIDOCZNEGO okna Chromium (Playwright,
-headless=False) - dopiero po jednym przejściu strony mamy poprawne
-ciasteczka/sensor Akamai, których używają wszystkie kolejne zapytania w tej
-samej sesji. Telegram nie ma takiej ochrony, więc tam zwykłe requests.
-
-Ten sam skrypt obsługuje dwie relacje (patrz ROUTES) - uruchomiony dwa razy
-dziennie o różnych porach, dla dwóch różnych tras, pełni też rolę heartbeatu:
-dwa oddzielne powiadomienia w ciągu doby potwierdzają, że automatyzacja żyje.
-
-Raport zostaje jedną wiadomością tekstową (szybki rzut oka to główny cel -
-szczegóły typu konkretne numery miejsc i tak trzeba sprawdzić w apce
-Intercity), ale każdy wagon dostaje kompaktowy pasek zapełnienia z emoji
-(patrz pasek_zapelnienia()) zamiast suchej listy numerów - to jest cała
-"grafika" w tym raporcie, celowo bez osobnych zdjęć/dokumentów.
+headless=False; na serwerze bez ekranu przez xvfb-run) - dopiero po jednym
+przejściu strony mamy poprawne ciasteczka/sensor Akamai, których używają
+wszystkie kolejne zapytania w tej samej sesji. Telegram nie ma takiej
+ochrony, więc tam zwykłe requests.
 
 Konfiguracja przez zmienne środowiskowe:
     TELEGRAM_BOT_TOKEN
     TELEGRAM_CHAT_ID
-    INTERCITY_ROUTE   - "WRO_KLC" (domyślnie) albo "KLC_WRO", patrz ROUTES
+    INTERCITY_ROUTE   - opcjonalnie wymusza kierunek: "WRO_KLC", "KLC_WRO" albo "OBA"
+    INTERCITY_STATE   - opcjonalna ścieżka pliku stanu lokalizacji (domyślnie
+                        state.json obok skryptu)
 
 Użycie:
-    pip install playwright requests
-    playwright install chromium
-    TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... python3 intercity_checker.py
-    TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... INTERCITY_ROUTE=KLC_WRO python3 intercity_checker.py
+    pip install -r requirements.txt && playwright install chromium
+    python3 intercity_checker.py                 # kierunek wg lokalizacji
+    python3 intercity_checker.py --dry-run       # wypisz zamiast wysyłać, bez zmian stanu
+    python3 intercity_checker.py --kierunek OBA --dry-run
 """
 
+import argparse
 import html
 import json
 import os
@@ -57,7 +66,11 @@ from datetime import date, datetime, timedelta
 import requests
 from playwright.sync_api import sync_playwright
 
+import kalendarz
+import lokalizacja
+
 API_BASE = "https://api-gateway.intercity.pl"
+FORMAT_DATY = "%Y-%m-%d %H:%M:%S"
 
 # Kody EVA/IBNR (wyszukiwarka połączeń) są ogólnodostępne i wymienne wprost
 # przy odwróceniu kierunku. Kody GRM ("wbnet", podsystem rezerwacji miejsc)
@@ -65,21 +78,15 @@ API_BASE = "https://api-gateway.intercity.pl"
 # tylko dla relacji Wrocław Główny -> Kielce; hipoteza, że to kody per-stacja
 # (nie per-relacja) i że dla KLC_WRO wystarczy zamienić je rolami, została
 # potwierdzona ręcznie 2026-07-21 na pociągu IC 2606 Kielce->Wrocław (07:12,
-# ED74, grm=1) - pobierz_sklad() zwrócił prawdziwy skład wagonów, a parsowanie
-# SVG poprawnie wykryło 46 miejsc w wagonie 2 (wolne/zajęte, numer, okno/
+# ED74) - pobierz_sklad() zwrócił prawdziwy skład wagonów, a parsowanie SVG
+# poprawnie wykryło 46 miejsc w wagonie 2 (wolne/zajęte, numer, okno/
 # korytarz). Jeśli mimo to kiedyś pojawi się CheckError na tym torze, to
 # oznacza że coś się zmieniło po stronie API - zweryfikuj ponownie przez
 # sniffing wyszukiwania Kielce -> Wrocław.
-# Wcześniej obie trasy miały próg "osiągalności" (np. "dopiero od 16:00" dla
-# wieczornej), ale to okazało się kruche: dla KLC_WRO próg przeklejony z trasy
-# wieczornej wycinał codziennie jedyny realny pociąg (IC 2606, 07:12), dając
-# pozorne "0 miejsc" przez tydzień (zdiagnozowane 2026-07-27). Na życzenie
-# użytkownika ("olej okno godzinowe") usunięte całkowicie dla obu tras - liczy
-# się każde bezpośrednie połączenie, bez względu na porę (i bez ufania polu
-# "grm" z wyszukiwarki - patrz wybierz_polaczenia_dnia).
 ROUTES = {
     "WRO_KLC": {
         "nazwa": "Wrocław Główny ⟶ Kielce",
+        "skrot": "Wrocław → Kielce",
         "stacja_wyjazdu": 5100069,     # Wrocław Główny (kod EVA/IBNR)
         "stacja_przyjazdu": 5100022,   # Kielce Główne (kod EVA/IBNR)
         "grm_stacja_wyjazdu": "5100044",
@@ -87,6 +94,7 @@ ROUTES = {
     },
     "KLC_WRO": {
         "nazwa": "Kielce ⟶ Wrocław Główny",
+        "skrot": "Kielce → Wrocław",
         "stacja_wyjazdu": 5100022,     # Kielce Główne (kod EVA/IBNR)
         "stacja_przyjazdu": 5100069,   # Wrocław Główny (kod EVA/IBNR)
         "grm_stacja_wyjazdu": "5100143",    # zweryfikowane empirycznie 2026-07-21
@@ -94,23 +102,9 @@ ROUTES = {
     },
 }
 
-_ROUTE_KEY = os.environ.get("INTERCITY_ROUTE", "WRO_KLC")
-try:
-    _ROUTE = ROUTES[_ROUTE_KEY]
-except KeyError:
-    raise ValueError(
-        f"Nieznana trasa INTERCITY_ROUTE={_ROUTE_KEY!r}. Dostępne: {', '.join(ROUTES)}"
-    ) from None
-
-NAZWA_TRASY = _ROUTE["nazwa"]
-STACJA_WYJAZDU = _ROUTE["stacja_wyjazdu"]
-STACJA_PRZYJAZDU = _ROUTE["stacja_przyjazdu"]
-GRM_STACJA_WYJAZDU = _ROUTE["grm_stacja_wyjazdu"]
-GRM_STACJA_PRZYJAZDU = _ROUTE["grm_stacja_przyjazdu"]
-
-DNI_DO_PRZODU = 7
 PAUZA_MIEDZY_ZAPYTANIAMI = 0.5  # sekundy - żeby nie walić API seriami
 PAUZA_MIEDZY_DNIAMI = 2.0  # sekundy - przerwa przed startem sesji dla kolejnego dnia
+ZAPAS_ODJAZDU_MIN = 20  # dziś pomijamy pociągi, które odjeżdżają za mniej niż tyle minut
 
 # api-gateway.intercity.pl (Akamai Bot Manager) czasem odpowiada 418 na
 # pierwszą próbę danego zapytania jako sensor/challenge - potwierdzone, że
@@ -162,21 +156,25 @@ def fetch(page, url: str, method: str = "GET", body: dict | None = None) -> str:
         return result["text"]
 
 
-def search_connections(page, dzien: date) -> list[dict]:
+def _czas(tekst: str) -> datetime:
+    return datetime.strptime(tekst, FORMAT_DATY)
+
+
+def search_connections(page, trasa: dict, dzien: date) -> list[dict]:
     dzien_str = dzien.isoformat()
     body = {
         "metoda": "wyszukajPolaczenia",
         "wersja": "1.5.20_desktop",
         "url": (
             f"https://ebilet.intercity.pl/wyszukiwanie?dwyj={dzien_str}"
-            f"&swyj={STACJA_WYJAZDU}&sprzy={STACJA_PRZYJAZDU}&time=00%3A00"
+            f"&swyj={trasa['stacja_wyjazdu']}&sprzy={trasa['stacja_przyjazdu']}&time=00%3A00"
             "&przy=0&sprzez=&ticket100=1990&ticket50=&polbez=0"
         ),  # "time" w url to tylko metadana (jak URL frontendu) - dataWyjazdu/dataPrzyjazdu
             # poniżej i tak obejmują całą dobę, nic tu realnie nie filtruje wyników
         "dataWyjazdu": f"{dzien_str} 00:00:00",
         "dataPrzyjazdu": f"{dzien_str} 23:59:59",
-        "stacjaWyjazdu": STACJA_WYJAZDU,
-        "stacjaPrzyjazdu": STACJA_PRZYJAZDU,
+        "stacjaWyjazdu": trasa["stacja_wyjazdu"],
+        "stacjaPrzyjazdu": trasa["stacja_przyjazdu"],
         "czasNaPrzesiadkeMin": 5,
         "stacjePrzez": [],
         "polaczeniaBezposrednie": 0,
@@ -208,8 +206,8 @@ def wybierz_polaczenia_dnia(polaczenia: list[dict]) -> list[dict]:
     strona intercity.pl pokazuje dla niego działającą mapę miejsc). Wcześniejsze
     filtrowanie po grm==1 po cichu gubiło realne połączenia. Zamiast ufać temu
     polu, próbujemy pobrać skład dla KAŻDEGO bezpośredniego połączenia - jeśli
-    się nie uda (patrz sprawdz_pociag w main()), traktujemy to jako brak danych
-    dla tego konkretnego pociągu, a nie odsiewamy z góry.
+    się nie uda (patrz sprawdz_dzien), traktujemy to jako brak danych dla tego
+    konkretnego pociągu, a nie odsiewamy z góry.
     """
     return [
         p["pociagi"][0]
@@ -218,24 +216,22 @@ def wybierz_polaczenia_dnia(polaczenia: list[dict]) -> list[dict]:
     ]
 
 
-def pobierz_sklad(page, pociag: dict) -> dict:
-    odjazd = datetime.strptime(pociag["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
-    przyjazd = datetime.strptime(pociag["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
+def pobierz_sklad(page, trasa: dict, pociag: dict) -> dict:
+    odjazd, przyjazd = _czas(pociag["dataWyjazdu"]), _czas(pociag["dataPrzyjazdu"])
     url = (
         f"{API_BASE}/grm/sklad/wbnet/{pociag['kategoriaPociagu']}/{pociag['nrPociagu']}/"
-        f"{przyjazd:%Y%m%d%H%M}/{GRM_STACJA_PRZYJAZDU}/"
-        f"{odjazd:%Y%m%d%H%M}/{GRM_STACJA_WYJAZDU}"
+        f"{przyjazd:%Y%m%d%H%M}/{trasa['grm_stacja_przyjazdu']}/"
+        f"{odjazd:%Y%m%d%H%M}/{trasa['grm_stacja_wyjazdu']}"
     )
     return json.loads(fetch(page, url))
 
 
-def pobierz_miejsca_wagonu(page, pociag: dict, nr_wagonu: int, schemat: str) -> list[dict]:
-    odjazd = datetime.strptime(pociag["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
-    przyjazd = datetime.strptime(pociag["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
+def pobierz_miejsca_wagonu(page, trasa: dict, pociag: dict, nr_wagonu: int, schemat: str) -> list[dict]:
+    odjazd, przyjazd = _czas(pociag["dataWyjazdu"]), _czas(pociag["dataPrzyjazdu"])
     url = (
         f"{API_BASE}/grm/wagon/svg/wbnet/{pociag['kategoriaPociagu']}/{pociag['nrPociagu']}/"
         f"{nr_wagonu}/{schemat}/{odjazd:%Y%m%d%H%M}/{przyjazd:%Y%m%d%H%M}/"
-        f"{GRM_STACJA_PRZYJAZDU}/{GRM_STACJA_WYJAZDU}"
+        f"{trasa['grm_stacja_przyjazdu']}/{trasa['grm_stacja_wyjazdu']}"
     )
     svg_text = fetch(page, url)
     miejsca = []
@@ -249,60 +245,133 @@ def pobierz_miejsca_wagonu(page, pociag: dict, nr_wagonu: int, schemat: str) -> 
     return miejsca
 
 
-def pobierz_wolne_dla_wagonow(page, pociag: dict, numery_wagonow: list[int],
-                              wagony_schemat: dict, niedostepne: set) -> list[dict]:
-    wynik = []
+def policz_klase(page, trasa: dict, pociag: dict, numery_wagonow: list[int],
+                 wagony_schemat: dict, niedostepne: set) -> tuple[int, int]:
+    """(wolne, wszystkie) miejsca w danej klasie. Pojemność obejmuje też
+    wagony zapełnione w całości - inaczej procent wolnych byłby zawyżony
+    właśnie wtedy, gdy pociąg się wyprzedaje."""
+    wolne = pojemnosc = 0
     for nr_wagonu in numery_wagonow:
         if nr_wagonu in niedostepne:
             continue
         schemat = wagony_schemat.get(str(nr_wagonu))
         if not schemat:
             continue
-        miejsca = pobierz_miejsca_wagonu(page, pociag, nr_wagonu, schemat)
-        wolne = [m["numer"] for m in miejsca if m["wolne"]]
-        if wolne:
-            wynik.append({
-                "wagon": nr_wagonu,
-                "klasa": miejsca[0]["klasa"] if miejsca else "?",
-                "wolne_miejsca": wolne,
-                "wszystkie_miejsca": len(miejsca),  # do paska zapełnienia, patrz pasek_zapelnienia()
-            })
-    return wynik
+        miejsca = pobierz_miejsca_wagonu(page, trasa, pociag, nr_wagonu, schemat)
+        pojemnosc += len(miejsca)
+        wolne += sum(1 for m in miejsca if m["wolne"])
+    return wolne, pojemnosc
 
 
-def sprawdz_pociag(page, pociag: dict) -> dict:
-    sklad = pobierz_sklad(page, pociag)
+def sprawdz_pociag(page, trasa: dict, pociag: dict) -> dict:
+    sklad = pobierz_sklad(page, trasa, pociag)
     niedostepne = set(sklad.get("wagonyNiedostepne", []))
     wagony_schemat = sklad.get("wagonySchemat", {})
 
-    wagony_klasa2 = pobierz_wolne_dla_wagonow(
-        page, pociag, sklad.get("klasa2", []), wagony_schemat, niedostepne,
+    wolne_k2, pojemnosc_k2 = policz_klase(
+        page, trasa, pociag, sklad.get("klasa2", []), wagony_schemat, niedostepne,
     )
-    total_klasa2 = sum(len(w["wolne_miejsca"]) for w in wagony_klasa2)
-
     # klasa 1 sprawdzana tylko awaryjnie - gdy w klasie 2 zero wolnych miejsc
-    wagony_klasa1 = []
-    if total_klasa2 == 0:
-        wagony_klasa1 = pobierz_wolne_dla_wagonow(
-            page, pociag, sklad.get("klasa1", []), wagony_schemat, niedostepne,
+    wolne_k1 = None
+    if wolne_k2 == 0:
+        wolne_k1, _ = policz_klase(
+            page, trasa, pociag, sklad.get("klasa1", []), wagony_schemat, niedostepne,
         )
 
     return {
         "pociag": pociag,
-        # "pojazdNazwa" bywa nieobecne (np. jednostki ED74 zwracają tylko
-        # "pojazdTyp") - stąd fallback, żeby raport nie pokazywał pustki.
-        "pojazd": sklad.get("pojazdNazwa") or sklad.get("pojazdTyp", ""),
-        "klasa2": wagony_klasa2,
-        "klasa1_awaryjnie": wagony_klasa1,
+        "wolne_k2": wolne_k2,
+        "pojemnosc_k2": pojemnosc_k2,
+        "wolne_k1": wolne_k1,
     }
 
 
+def sprawdz_dzien(page, trasa: dict, dzien: date, od_godziny: datetime | None) -> dict:
+    polaczenia = search_connections(page, trasa, dzien)
+    kandydaci = wybierz_polaczenia_dnia(polaczenia)
+    if od_godziny:
+        kandydaci = [p for p in kandydaci if _czas(p["dataWyjazdu"]) > od_godziny]
+    print(f"    -> {trasa['skrot']}: {len(kandydaci)} bezpośrednich połączeń do sprawdzenia", flush=True)
+
+    pociagi = []
+    for pociag in kandydaci:
+        try:
+            pociagi.append(sprawdz_pociag(page, trasa, pociag))
+        except CheckError as wyjatek:
+            # to konkretne połączenie faktycznie nie ma danych o miejscach -
+            # pomijamy TYLKO je, zamiast wywalać cały raport (patrz
+            # wybierz_polaczenia_dnia: "grm" nie mówi, czy dane istnieją)
+            print(f"    -> pociąg {pociag['nrPociagu']} bez danych o miejscach: {wyjatek}", flush=True)
+    return {"pociagi": pociagi, "blad": None}
+
+
+MAX_PROBY_GOTO = 3  # strona/API bywają chwilowo wolne lub przeciążone - kilka prób zamiast od razu się poddawać
+
+
+def zaladuj_strone(context) -> "Page":
+    """Otwiera ebilet.intercity.pl z retry - pojedynczy Page.goto czasem
+    dostaje Timeout, jeśli strona jest akurat wolna/przeciążona (zaobserwowane
+    2026-07-27), a nie ma powodu poddawać się po jednej nieudanej próbie."""
+    ostatni_blad = None
+    for proba in range(1, MAX_PROBY_GOTO + 1):
+        page = context.new_page()
+        try:
+            page.goto("https://ebilet.intercity.pl/", wait_until="load", timeout=45000)
+            page.wait_for_timeout(5000)
+            return page
+        except Exception as wyjatek:  # noqa: BLE001 - retry na dowolny błąd nawigacji
+            ostatni_blad = wyjatek
+            page.close()
+            if proba < MAX_PROBY_GOTO:
+                time.sleep(5.0 * proba)
+    raise ostatni_blad
+
+
+def zbierz_wyniki(trasy: list[str], dni: list[date], teraz: datetime) -> dict[str, dict[date, dict]]:
+    """Wyniki per trasa i dzień. Jeden zepsuty dzień (np. timeout) nie kosztuje
+    całego raportu - dostaje znacznik błędu; wyjątek lecący na zewnątrz tylko,
+    gdy nie udał się ŻADEN dzień (wtedy to awaria, nie pojedynczy zgrzyt)."""
+    wyniki: dict[str, dict[date, dict]] = {klucz: {} for klucz in trasy}
+    pierwszy_wyjatek = None
+    with sync_playwright() as p:
+        # headless=False: ebilet.intercity.pl blokuje/zawiesza połączenia
+        # z headless Chromium (sprawdzone - także z --headless=new), więc
+        # potrzebne jest widoczne okno przeglądarki.
+        browser = p.chromium.launch(headless=False, args=["--no-proxy-server"])
+        for numer, dzien in enumerate(dni, start=1):
+            print(f"[{numer}/{len(dni)}] sprawdzam {dzien.isoformat()}...", flush=True)
+            if numer > 1:
+                time.sleep(PAUZA_MIEDZY_DNIAMI)
+            od_godziny = teraz + timedelta(minutes=ZAPAS_ODJAZDU_MIN) if dzien == teraz.date() else None
+
+            context = browser.new_context()
+            try:
+                # Ładujemy prawdziwą stronę, żeby przejść wyzwanie JS Akamai
+                # i dostać świeże, poprawne ciasteczka sensor dla tego dnia.
+                page = zaladuj_strone(context)
+                for klucz in trasy:
+                    wyniki[klucz][dzien] = sprawdz_dzien(page, ROUTES[klucz], dzien, od_godziny)
+            except Exception as wyjatek:  # noqa: BLE001 - jeden zepsuty dzień nie może kosztować całego raportu
+                pierwszy_wyjatek = pierwszy_wyjatek or wyjatek
+                print(f"    -> dzień {dzien.isoformat()} bez danych: {wyjatek!r}", flush=True)
+                for klucz in trasy:
+                    wyniki[klucz].setdefault(dzien, {"pociagi": [], "blad": repr(wyjatek)})
+            finally:
+                context.close()
+        browser.close()
+
+    nic_sie_nie_udalo = not any(
+        wynik["blad"] is None for dni_trasy in wyniki.values() for wynik in dni_trasy.values()
+    )
+    if pierwszy_wyjatek and nic_sie_nie_udalo:
+        raise pierwszy_wyjatek
+    return wyniki
+
+
 def kolor_zapelnienia(udzial_wolnych: float) -> str:
-    """Jeden spójny system barw dla całego raportu (wskaźnik pociągu i pasek
-    każdego wagonu) - kolor mówi "jak bardzo warto" (dużo wolnych = zielono,
-    mało = czerwono), długość paska mówi "ile dokładnie". Celowo ten sam,
-    jednoznaczny zestaw kwadracików (🟩🟨🟧🟥⬜) wszędzie, żeby raport czytał
-    się jednym rzutem oka, a nie jako zbiór osobnych stylów per wagon."""
+    """Jeden spójny system barw dla całego raportu - kolor mówi "jak bardzo
+    warto kupować" (dużo wolnych = zielono, mało = czerwono). Celowo ten sam,
+    jednoznaczny zestaw kwadracików (🟩🟨🟧🟥) wszędzie."""
     if udzial_wolnych >= 0.5:
         return "🟩"
     if udzial_wolnych >= 0.2:
@@ -312,108 +381,175 @@ def kolor_zapelnienia(udzial_wolnych: float) -> str:
     return "🟥"
 
 
-DLUGOSC_PASKA = 10
+def udzial_pociagu(w: dict) -> float:
+    return w["wolne_k2"] / w["pojemnosc_k2"] if w["pojemnosc_k2"] else 0.0
 
 
-def pasek_zapelnienia(wolne: int, wszystkie: int) -> str:
-    """Kompaktowa graficzna reprezentacja zapełnienia wagonu - zamiast listy
-    numerów miejsc (to poziom szczegółu, po który i tak trzeba by wejść do
-    apki Intercity). Kolor wypełnionych segmentów zależy od udziału wolnych
-    miejsc (patrz kolor_zapelnienia), długość - od dokładnej proporcji."""
-    if wszystkie <= 0:
-        return "⬜" * DLUGOSC_PASKA
-    udzial = wolne / wszystkie
-    pelne = max(0, min(DLUGOSC_PASKA, round(udzial * DLUGOSC_PASKA)))
-    kolor = kolor_zapelnienia(udzial)
-    return kolor * pelne + "⬜" * (DLUGOSC_PASKA - pelne)
+def kolor_pociagu(w: dict) -> str:
+    if not w["pojemnosc_k2"]:
+        return "⬜"  # brak danych o 2. klasie - nie udajemy, że wiemy
+    return kolor_zapelnienia(udzial_pociagu(w))
 
 
-def _wolne_w_wyniku(w: dict) -> int:
-    total_k2 = sum(len(x["wolne_miejsca"]) for x in w["klasa2"])
-    total_k1 = sum(len(x["wolne_miejsca"]) for x in w["klasa1_awaryjnie"])
-    return total_k2 + total_k1
+def najlepszy_pociag(pociagi: list[dict]) -> dict:
+    """Pociąg dnia z największym udziałem wolnych miejsc - jeśli da się jechać
+    którymkolwiek, to dzień jest "do zrobienia"."""
+    return max(pociagi, key=lambda w: (udzial_pociagu(w), w["wolne_k2"]))
 
 
-# "Sigma" porady i złośliwe komentarze do liczby wolnych miejsc w tygodniu -
-# czysty smaczek, dobierany losowo w zależności od tego, jak nisko/wysoko
-# wypadła pula (patrz smaczek() poniżej).
-SMACZKI_ZERO = [
-    "0 wolnych miejsc w całym tygodniu. Sigma rada: kup bilet stojący i przeżyj to jak twardziel.",
-    "Pociąg pełny jak Twój kalendarz. Powodzenia w negocjacjach z konduktorem.",
-    "Zero miejsc, zero wymówek - czas rozważyć rower.",
-]
-SMACZKI_MALO = [
-    "Kilka miejsc jest, ale to nie znaczy, że będzie wygodnie. Sigma rada: usiądź plecami do kierunku jazdy, to loteria życia.",
-    "Miejsce się znajdzie, ale nie licz na komfort - to nie salonka.",
-    "Jest miejsce. Nie pytaj sąsiada o zgodę na okno, po prostu usiądź pierwszy.",
-]
-SMACZKI_DUZO = [
-    "Cały wagon niemal dla Ciebie - jak Cast Away, tylko z Intercity zamiast wyspy.",
-    "Tyle wolnych miejsc, że nawet Twoja niezdecydowanie może w końcu wygrać.",
-    "Sigma rada: usiądź przy oknie, patrz w dal i udawaj, że masz plany na życie.",
-]
+def opis_pociagu(w: dict) -> str:
+    godzina = _czas(w["pociag"]["dataWyjazdu"]).strftime("%H:%M")
+    if w["wolne_k2"] == 0 and w["wolne_k1"]:
+        return f"{godzina} 🟥 <i>tylko 1 kl.: {w['wolne_k1']}</i>"
+    return f"{godzina} {kolor_pociagu(w)} {w['wolne_k2']}"
 
 
-def smaczek(total_tygodniowo: int) -> str:
-    if total_tygodniowo == 0:
-        pula = SMACZKI_ZERO
-    elif total_tygodniowo < 30:
-        pula = SMACZKI_MALO
+def _etykieta_dnia(dzien: date) -> str:
+    return f"{DNI_TYGODNIA[dzien.weekday()]} {dzien:%d.%m}"
+
+
+def _zostalo(wolne: int, udzial: float) -> str:
+    if wolne == 1:
+        forma = "zostało 1 miejsce"
+    elif 2 <= wolne % 10 <= 4 and not 12 <= wolne % 100 <= 14:
+        forma = f"zostały {wolne} miejsca"
     else:
-        pula = SMACZKI_DUZO
-    return random.choice(pula)
+        forma = f"zostało {wolne} miejsc"
+    return f"{forma} ({udzial:.0%} wolnych)"
 
 
-def formatuj_dzien(dzien: date, wyniki: list[dict]) -> list[str]:
-    nazwa_dnia = DNI_TYGODNIA[dzien.weekday()]
-    naglowek = f"📅 <b>{nazwa_dnia} {dzien:%d.%m}</b>"
+def _kiedy(za_dni: int) -> str:
+    if za_dni == 0:
+        return "dziś"
+    if za_dni == 1:
+        return "jutro"
+    return f"za {za_dni} dni"
 
-    if not wyniki:
-        return [naglowek, "   <i>— brak bezpośrednich połączeń z mapą miejsc —</i>"]
 
-    linie = [naglowek]
-    for w in wyniki:
-        p = w["pociag"]
-        odjazd = datetime.strptime(p["dataWyjazdu"], "%Y-%m-%d %H:%M:%S")
-        przyjazd = datetime.strptime(p["dataPrzyjazdu"], "%Y-%m-%d %H:%M:%S")
+def werdykt(trasa: dict, dni_wyniki: dict[date, dict], dni_okazji: set[date], dzis: date) -> tuple[str, str]:
+    """Pierwsza linia raportu - odpowiedź na "czy mogę jechać i czy już
+    kupować", widoczna w podglądzie powiadomienia. Zwraca (rodzaj, linia).
+    Dzisiejszy dzień pomijamy: werdykt służy planowaniu zakupu, a dziś widać
+    i tak w sekcji "Najbliższe dni"."""
+    ocenione = []
+    for dzien, wynik in dni_wyniki.items():
+        if dzien == dzis or wynik["blad"] or not wynik["pociagi"]:
+            continue
+        najlepszy = najlepszy_pociag(wynik["pociagi"])
+        kolor = kolor_pociagu(najlepszy)
+        if kolor != "⬜":
+            ocenione.append((dzien, najlepszy, kolor))
+
+    skrot = trasa["skrot"]
+    # święta i dni wokół nich wyprzedają się najszybciej - tam już "żółte"
+    # (połowa miejsc zajęta) znaczy "kupuj"
+    kupuj = [(d, w) for d, w, k in ocenione if k == "🟧" or (k == "🟨" and d in dni_okazji)]
+    wyprzedane = [d for d, _w, k in ocenione if k == "🟥"]
+    obserwuj = [d for d, _w, k in ocenione if k == "🟨"]
+    if kupuj:
+        dzien, w = kupuj[0]
+        return "kup", f"🔥 {skrot}: kup bilet na {_etykieta_dnia(dzien)} — {_zostalo(w['wolne_k2'], udzial_pociagu(w))}"
+    if wyprzedane:
+        return "wyprzedane", f"⛔ {skrot}: {_etykieta_dnia(wyprzedane[0])} wyprzedane"
+    if obserwuj:
+        return "obserwuj", f"👀 {skrot}: {_etykieta_dnia(obserwuj[0])} — miejsc ubywa"
+    if ocenione:
+        return "spokojnie", f"✅ {skrot}: miejsc dużo, nic nie goni"
+    return "brak", f"⚠️ {skrot}: brak danych z Intercity"
+
+
+def formatuj_dzien(dzien: date, wynik: dict, dzis: date, swieta: dict[date, str]) -> str:
+    etykieta = f"<b>{_etykieta_dnia(dzien)}</b>"
+    if dzien in swieta:
+        etykieta += f" 🎉 <i>{html.escape(swieta[dzien])}</i>"
+    if wynik["blad"]:
+        return f"{etykieta}  ⚠️ <i>brak danych</i>"
+    if not wynik["pociagi"]:
+        komunikat = "brak dalszych odjazdów" if dzien == dzis else "brak bezpośredniego"
+        return f"{etykieta}  <i>{komunikat}</i>"
+    return f"{etykieta}  " + " · ".join(opis_pociagu(w) for w in wynik["pociagi"])
+
+
+def formatuj_blok(klucz: str, dni_wyniki: dict[date, dict], dzis: date,
+                  swieta: dict[date, str], dni_okazji: set[date]) -> tuple[list[str], str]:
+    rodzaj, linia = werdykt(ROUTES[klucz], dni_wyniki, dni_okazji, dzis)
+    najblizsze = {d: w for d, w in dni_wyniki.items() if (d - dzis).days < kalendarz.NAJBLIZSZE_DNI}
+    pozostale = {d: w for d, w in dni_wyniki.items() if d not in najblizsze}
+
+    linie = [f"<b>{html.escape(linia)}</b>"]
+    if najblizsze:
+        linie.extend(["", "<b>Najbliższe dni</b>"])
+        linie.extend(formatuj_dzien(d, w, dzis, swieta) for d, w in najblizsze.items())
+    if pozostale:
+        linie.extend(["", "<b>Weekendy i święta</b>"])
+        linie.extend(formatuj_dzien(d, w, dzis, swieta) for d, w in pozostale.items())
+    return linie, rodzaj
+
+
+def formatuj_sprzedaz(sprzedaz: list[dict]) -> list[str]:
+    linie = ["<b>🛒 Sprzedaż rusza</b>"]
+    for s in sprzedaz:
         linie.append(
-            f"   🚄 <b>{p['kategoriaPociagu']} {p['nrPociagu']}</b> {w['pojazd']}"
-            f"  <code>{odjazd:%H:%M}→{przyjazd:%H:%M}</code>"
+            f"{_kiedy(s['za_dni'])} ({s['otwarcie']:%d.%m}) · {html.escape(s['nazwa'])}: "
+            f"{s['od']:%d.%m}–{s['do']:%d.%m}"
         )
-
-        total_k2 = sum(len(x["wolne_miejsca"]) for x in w["klasa2"])
-        pojemnosc_k2 = sum(x["wszystkie_miejsca"] for x in w["klasa2"])
-        kolor_k2 = kolor_zapelnienia(total_k2 / pojemnosc_k2 if pojemnosc_k2 else 0)
-        linie.append(f"      {kolor_k2} klasa 2: <b>{total_k2}</b> wolnych")
-        for wg in w["klasa2"]:
-            pasek = pasek_zapelnienia(len(wg["wolne_miejsca"]), wg["wszystkie_miejsca"])
-            linie.append(f"        ↳ wagon {wg['wagon']}: {pasek} <code>{len(wg['wolne_miejsca'])}/{wg['wszystkie_miejsca']}</code>")
-
-        if w["klasa1_awaryjnie"]:
-            total_k1 = sum(len(x["wolne_miejsca"]) for x in w["klasa1_awaryjnie"])
-            linie.append(f"      ⚠️ <i>klasa 1 (awaryjnie)</i>: <b>{total_k1}</b> wolnych")
-            for wg in w["klasa1_awaryjnie"]:
-                pasek = pasek_zapelnienia(len(wg["wolne_miejsca"]), wg["wszystkie_miejsca"])
-                linie.append(f"        ↳ wagon {wg['wagon']}: {pasek} <code>{len(wg['wolne_miejsca'])}/{wg['wszystkie_miejsca']}</code>")
     return linie
 
 
-def formatuj_raport(dni_wyniki: list[tuple[date, list[dict]]]) -> str:
-    total_tygodniowo = sum(_wolne_w_wyniku(w) for _, wyniki in dni_wyniki for w in wyniki)
+# Krótki komentarz na końcu - dobrany do werdyktu, czysty smaczek.
+SMACZKI = {
+    "kup": [
+        "Sigma rada: kup dziś, bo jutro będziesz negocjować z konduktorem.",
+        "Miejsca topnieją szybciej niż śnieg w marcu.",
+    ],
+    "wyprzedane": [
+        "Pełno jak w Twoim kalendarzu. Rozważ inny dzień albo rower.",
+        "Zero miejsc, zero wymówek.",
+    ],
+    "obserwuj": [
+        "Jeszcze luz, ale licznik już tyka.",
+        "Nie panikuj, ale nie zwlekaj do ostatniej chwili.",
+    ],
+    "spokojnie": [
+        "Cały wagon niemal dla Ciebie - jak Cast Away, tylko z Intercity zamiast wyspy.",
+        "Nic nie goni. Kup, kiedy zechcesz.",
+    ],
+}
+RANGA_RODZAJU = ["kup", "wyprzedane", "obserwuj", "spokojnie", "brak"]  # od najpilniejszego
+LEGENDA = "<i>🟩 dużo · 🟨 obserwuj · 🟧 kup teraz · 🟥 brak · liczba = wolne miejsca w 2. klasie</i>"
 
-    linie = [
-        "━━━━━━━━━━━━━━━━━━━━━━",
-        "🚄 <b>INTERCITY SNIFFER</b> · raport 7-dniowy",
-        NAZWA_TRASY,
-        f"🎯 W tym tygodniu łącznie: <b>{total_tygodniowo}</b> wolnych miejsc",
-        "━━━━━━━━━━━━━━━━━━━━━━",
-        "",
-    ]
-    for dzien, wyniki in dni_wyniki:
-        linie.extend(formatuj_dzien(dzien, wyniki))
-        linie.append("")
-    linie.append(f"<blockquote>{smaczek(total_tygodniowo)}</blockquote>")
-    return "\n".join(linie).rstrip()
+
+def formatuj_raport(trasy: list[str], wyniki: dict[str, dict[date, dict]], dzis: date,
+                    opis_lokalizacji: str, sprzedaz: list[dict]) -> str:
+    ostatni = dzis + timedelta(days=kalendarz.OKNO_PRZEDSPRZEDAZY)
+    swieta = kalendarz.swieta_w_zakresie(dzis, ostatni)
+    dni_okazji = kalendarz.dni_okazji(dzis, ostatni)
+
+    linie = []
+    if sprzedaz and sprzedaz[0]["za_dni"] <= 1:
+        s = sprzedaz[0]  # start sprzedaży na długi weekend to najpilniejsza wiadomość ze wszystkich
+        linie.extend([
+            f"🛒 <b>{_kiedy(s['za_dni']).capitalize()} rusza sprzedaż na {html.escape(s['nazwa'])} "
+            f"({s['od']:%d.%m}–{s['do']:%d.%m}) — kupuj od razu</b>",
+            "",
+        ])
+
+    rodzaje = []
+    for numer, klucz in enumerate(trasy):
+        blok, rodzaj = formatuj_blok(klucz, wyniki[klucz], dzis, swieta, dni_okazji)
+        rodzaje.append(rodzaj)
+        if numer:
+            linie.extend(["", "━━━━━━━━━━━━━━━━━━━━━━", ""])
+        linie.extend(blok)
+
+    if sprzedaz:
+        linie.extend(["", *formatuj_sprzedaz(sprzedaz)])
+    linie.extend(["", LEGENDA, html.escape(opis_lokalizacji)])
+
+    najpilniejszy = min(rodzaje, key=RANGA_RODZAJU.index)
+    if SMACZKI.get(najpilniejszy):
+        linie.extend(["", f"<blockquote>{html.escape(random.choice(SMACZKI[najpilniejszy]))}</blockquote>"])
+    return "\n".join(linie)
 
 
 def wyslij_telegram(tekst: str, uzyj_html: bool = True) -> None:
@@ -448,18 +584,25 @@ def wyslij_telegram(tekst: str, uzyj_html: bool = True) -> None:
                 resp.raise_for_status()
                 break
             except requests.exceptions.RequestException:
-                # przejściowy zonk sieciowy (np. DNS tuż po przebudzeniu Maca)
+                # przejściowy zonk sieciowy (np. DNS tuż po starcie sieci)
                 # nie powinien zgubić całego powiadomienia - kilka prób z przerwą.
                 if proba == 3:
                     raise
                 time.sleep(5.0 * proba)
 
 
+def _zamaskuj_sekrety(tekst: str) -> str:
+    """Wyjątki z requests zawierają pełny URL, a w nim token bota - nie może
+    on trafić ani do logów, ani do wiadomości o błędzie."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    return tekst.replace(token, "***") if token else tekst
+
+
 # Rozpoznawanie najpopularniejszych błędów, żeby raport na Telegramie mówił
 # ludzkim językiem zamiast tylko wypluwać surowy traceback. Nierozpoznany
 # błąd i tak dostaje czytelny nagłówek + skrócony traceback w <pre> do debugowania.
-def zbuduj_wiadomosc_bledu(wyjatek: Exception, pelny_traceback: str) -> str:
-    tekst_wyjatku = str(wyjatek)
+def zbuduj_wiadomosc_bledu(wyjatek: Exception, pelny_traceback: str, trasy: list[str]) -> str:
+    tekst_wyjatku = _zamaskuj_sekrety(str(wyjatek))
 
     if isinstance(wyjatek, CheckError) and "418" in tekst_wyjatku:
         opis = (
@@ -470,8 +613,8 @@ def zbuduj_wiadomosc_bledu(wyjatek: Exception, pelny_traceback: str) -> str:
     elif isinstance(wyjatek, requests.exceptions.RequestException) or "NameResolutionError" in tekst_wyjatku or "Failed to resolve" in tekst_wyjatku:
         opis = (
             "📡 <b>Brak połączenia z siecią</b>\n"
-            "Nie udało się połączyć z serwerem (DNS/internet na tym Macu chwilowo nie działały). "
-            "Sprawdź Wi-Fi - raport wróci przy następnym uruchomieniu."
+            "Nie udało się połączyć z serwerem (DNS/internet na serwerze chwilowo nie działały). "
+            "Raport wróci przy następnym uruchomieniu."
         )
     elif "Timeout" in type(wyjatek).__name__:
         opis = (
@@ -486,80 +629,73 @@ def zbuduj_wiadomosc_bledu(wyjatek: Exception, pelny_traceback: str) -> str:
     else:
         opis = f"❓ <b>Nieznany błąd</b>: {html.escape(type(wyjatek).__name__)}: {html.escape(tekst_wyjatku[:200])}"
 
+    nazwy = ", ".join(ROUTES[klucz]["skrot"] for klucz in trasy)
     return (
-        f"⚠️ <b>Sprawdzanie połączeń {html.escape(NAZWA_TRASY)} nie powiodło się</b>\n\n"
+        f"⚠️ <b>Sprawdzanie połączeń ({html.escape(nazwy)}) nie powiodło się</b>\n\n"
         f"{opis}\n\n"
         f"<pre>{html.escape(pelny_traceback[-800:])}</pre>"
     )
 
 
-MAX_PROBY_GOTO = 3  # strona/API bywają chwilowo wolne lub przeciążone - kilka prób zamiast od razu się poddawać
+def _parsuj_argumenty() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Raport dostępności miejsc Intercity Wrocław <-> Kielce.")
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="wypisz raport zamiast wysyłać go na Telegram; nie zmienia też stanu lokalizacji",
+    )
+    parser.add_argument(
+        "--kierunek", type=str.upper, default=os.environ.get("INTERCITY_ROUTE") or None,
+        help=f"wymuś kierunek ({', '.join(ROUTES)} albo OBA) zamiast wybierać go po lokalizacji",
+    )
+    args = parser.parse_args()
+    if args.kierunek and args.kierunek not in (*ROUTES, "OBA"):
+        parser.error(f"nieznany kierunek {args.kierunek!r}; dostępne: {', '.join(ROUTES)}, OBA")
+    return args
 
 
-def zaladuj_strone(context) -> "Page":
-    """Otwiera ebilet.intercity.pl z retry - pojedynczy Page.goto czasem
-    dostaje Timeout, jeśli strona jest akurat wolna/przeciążona (zaobserwowane
-    2026-07-27), a nie ma powodu poddawać się po jednej nieudanej próbie."""
-    ostatni_blad = None
-    for proba in range(1, MAX_PROBY_GOTO + 1):
-        page = context.new_page()
+def wybierz_trasy(args: argparse.Namespace) -> tuple[list[str], str]:
+    """(klucze tras, opis do stopki): wymuszony kierunek albo wg lokalizacji."""
+    if args.kierunek == "OBA":
+        return list(ROUTES), "📍 kierunek wymuszony: oba"
+    if args.kierunek:
+        return [args.kierunek], f"📍 kierunek wymuszony: {ROUTES[args.kierunek]['skrot']}"
+
+    stan = lokalizacja.wczytaj_stan()
+    if not args.dry_run:  # dry-run nie potwierdza aktualizacji w Telegramie ani nie zapisuje stanu
         try:
-            page.goto("https://ebilet.intercity.pl/", wait_until="load", timeout=45000)
-            page.wait_for_timeout(5000)
-            return page
-        except Exception as wyjatek:  # noqa: BLE001 - retry na dowolny błąd nawigacji
-            ostatni_blad = wyjatek
-            page.close()
-            if proba < MAX_PROBY_GOTO:
-                time.sleep(5.0 * proba)
-    raise ostatni_blad
+            stan = lokalizacja.odswiez_z_telegrama(
+                os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"], stan,
+            )
+            lokalizacja.zapisz_stan(stan)
+        except Exception as wyjatek:  # noqa: BLE001 - brak świeżej lokalizacji nie może blokować raportu
+            print(
+                "nie udało się odświeżyć lokalizacji, używam ostatniej znanej: "
+                f"{_zamaskuj_sekrety(repr(wyjatek))}", flush=True,
+            )
+    return lokalizacja.wybierz_kierunek(stan)
 
 
 def main() -> None:
+    args = _parsuj_argumenty()
+    teraz = datetime.now(kalendarz.STREFA).replace(tzinfo=None)
+    dzis = teraz.date()
+
+    trasy = list(ROUTES)
     try:
-        with sync_playwright() as p:
-            # headless=False: ebilet.intercity.pl blokuje/zawiesza połączenia
-            # z headless Chromium (sprawdzone - także z --headless=new), więc
-            # potrzebne jest widoczne okno przeglądarki.
-            browser = p.chromium.launch(headless=False, args=["--no-proxy-server"])
-
-            dni_wyniki = []
-            for offset in range(1, DNI_DO_PRZODU + 1):
-                dzien = date.today() + timedelta(days=offset)
-                print(f"[{offset}/{DNI_DO_PRZODU}] sprawdzam {dzien.isoformat()}...", flush=True)
-                if offset > 1:
-                    time.sleep(PAUZA_MIEDZY_DNIAMI)
-
-                context = browser.new_context()
-                # Ładujemy prawdziwą stronę, żeby przejść wyzwanie JS Akamai
-                # i dostać świeże, poprawne ciasteczka sensor dla tego dnia.
-                page = zaladuj_strone(context)
-
-                polaczenia = search_connections(page, dzien)
-                kandydaci = wybierz_polaczenia_dnia(polaczenia)
-                print(f"    -> {len(kandydaci)} bezpośrednich połączeń do sprawdzenia", flush=True)
-                wyniki = []
-                for pociag in kandydaci:
-                    try:
-                        wynik = sprawdz_pociag(page, pociag)
-                    except CheckError as wyjatek:
-                        # "grm" z wyszukiwarki nie jest wiarygodne (patrz
-                        # wybierz_polaczenia_dnia), więc próbujemy każde
-                        # bezpośrednie połączenie - to konkretne faktycznie
-                        # nie ma danych o miejscach, pomijamy TYLKO jego,
-                        # zamiast wywalać cały raport na resztę dni.
-                        print(f"    -> pociąg {pociag['nrPociagu']} bez danych o miejscach: {wyjatek}", flush=True)
-                        continue
-                    wyniki.append(wynik)
-                dni_wyniki.append((dzien, wyniki))
-                context.close()
-
-            browser.close()
-        wiadomosc = formatuj_raport(dni_wyniki)
+        trasy, opis_lokalizacji = wybierz_trasy(args)
+        dni = kalendarz.dni_do_sprawdzenia(dzis)
+        sprzedaz = kalendarz.sprzedaz_rusza(dzis)
+        print(f"kierunki: {', '.join(trasy)} | dni do sprawdzenia: {len(dni)}", flush=True)
+        wyniki = zbierz_wyniki(trasy, dni, teraz)
+        wiadomosc = formatuj_raport(trasy, wyniki, dzis, opis_lokalizacji, sprzedaz)
     except Exception as wyjatek:  # noqa: BLE001 - to ma polecieć na Telegram, nie zniknąć w cronie
-        pelny_traceback = traceback.format_exc()
+        pelny_traceback = _zamaskuj_sekrety(traceback.format_exc())
         print(pelny_traceback, flush=True)
-        wiadomosc = zbuduj_wiadomosc_bledu(wyjatek, pelny_traceback)
+        wiadomosc = zbuduj_wiadomosc_bledu(wyjatek, pelny_traceback, trasy)
+
+    if args.dry_run:
+        print(wiadomosc)
+        return
 
     try:
         wyslij_telegram(wiadomosc)
@@ -567,7 +703,7 @@ def main() -> None:
         # Nawet wysyłka RAPORTU O BŁĘDZIE może chwilowo paść (np. ten sam DNS
         # blip, który spowodował błąd wyżej) - to nie może kończyć się
         # nieobsłużonym wyjątkiem, bo wtedy giniemy bez żadnego śladu poza logiem.
-        print(f"❌ Nie udało się wysłać raportu na Telegram: {wyjatek}", flush=True)
+        print(f"❌ Nie udało się wysłać raportu na Telegram: {_zamaskuj_sekrety(str(wyjatek))}", flush=True)
         return
 
     print(wiadomosc)
