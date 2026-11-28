@@ -1,0 +1,10 @@
+[Unit]
+Description=Intercity Sniffer - pytanie o lokalizacje
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/intercity-sniffer
+EnvironmentFile=%h/intercity-sniffer/telegram.env
+ExecStart=%h/intercity-sniffer/venv/bin/python3 %h/intercity-sniffer/zapytaj_o_lokalizacje.py
