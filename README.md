@@ -1,9 +1,12 @@
 # Intercity Sniffer
 
+**Unofficial watchdog for free seats on intercity.pl trains · Nieoficjalny watchdog wolnych miejsc w pociągach intercity.pl**
+
 > Unofficial seat-availability watcher for [intercity.pl](https://www.intercity.pl). One Telegram message a day: can you ride Wrocław ⟷ Kielce, and is it time to buy?
 
 <div align="center">
 
+[![license](https://img.shields.io/github/license/pi0trdotsys/Intercity-Sniffer?style=flat-square&color=black)](LICENSE)
 ![status](https://img.shields.io/badge/status-unofficial-black?style=flat-square)
 ![python](https://img.shields.io/badge/python-3.12%2B-black?style=flat-square)
 ![engine](https://img.shields.io/badge/engine-Playwright-black?style=flat-square)
@@ -19,7 +22,7 @@ your phone ──location──▶ Telegram ◀── intercity_checker.py ◀�
                                             (direction)         (Playwright)       (reverse-engineered API)
 ```
 
-## What it does
+## Features
 
 Answers one question once a day — *can I take the train that day, and should I buy now?* — aimed at weekends and holidays, when everyone travels and seats (and cheap fares) vanish from day one of sales.
 
@@ -58,7 +61,11 @@ A few things learned the hard way, now baked in:
 - **Errors read like a person wrote them.** Akamai block, DNS hiccup, timeout, malformed API response — each gets a plain-language line on Telegram instead of a raw traceback.
 - **Don't over-ask.** A broken day (timeout, block) is marked `brak danych` instead of sinking the whole report; it fails loudly only if *no* day worked. Plain-language errors on Telegram, bot token masked.
 
-## Running it
+## Tech stack
+
+Python 3.12+, [Playwright](https://playwright.dev/python/) (visible Chromium), `requests`, `tzdata`; Telegram Bot API for messages; `systemd --user` timer for scheduling (`deploy/`).
+
+## Getting started
 
 ```bash
 pip install -r requirements.txt
@@ -83,3 +90,11 @@ sudo loginctl enable-linger $USER   # keep the timer alive without a login sessi
 ## Disclaimer
 
 Unofficial, unaffiliated with PKP Intercity S.A. Built on an undocumented internal API that can change without notice. Read-only — checks availability, never books or buys.
+
+## Project status
+
+Active
+
+## License
+
+MIT — see [LICENSE](LICENSE).
