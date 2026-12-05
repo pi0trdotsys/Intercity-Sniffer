@@ -77,6 +77,17 @@ python3 intercity_checker.py --dry-run --kierunek OBA   # print both directions,
 
 Needs a real (or virtual) display - `xvfb-run` on a headless Linux box works identically to a physical screen, headless Chromium does not. Routes live in the `ROUTES` dict; EVA/IBNR station codes transfer directly, GRM (seat-reservation) codes need a manual sniff.
 
+## Tests
+
+The pure logic (holiday calendar, location handling, verdicts, report formatting, error messages, token masking) is covered by pytest and needs no network, browser or Telegram credentials:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The same suite runs on every push and pull request (`.github/workflows/tests.yml`).
+
 ## Deployment
 
 One `systemd --user` timer on an always-on Linux box, daily 08:00 (`deploy/`), via `xvfb-run`. The timezone is pinned in the timer (`Europe/Warsaw`), so DST is handled regardless of the host's zone.
