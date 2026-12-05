@@ -24,11 +24,11 @@ your phone ──location──▶ Telegram ◀── intercity_checker.py ◀�
 
 ## Features
 
-Answers one question once a day — *can I take the train that day, and should I buy now?* — aimed at weekends and holidays, when everyone travels and seats (and cheap fares) vanish from day one of sales.
+Answers one question once a day - *can I take the train that day, and should I buy now?* - aimed at weekends and holidays, when everyone travels and seats (and cheap fares) vanish from day one of sales.
 
 - **The first line is the answer**, so it shows in the notification preview.
 - **Direction follows you.** Share your location with the bot (or send `/wro`, `/klc`) and it reports the way you actually need to go: in Wrocław → to Kielce, in Kielce → back. Only the city and a timestamp are stored, never coordinates. No location (or older than 14 days): both directions.
-- **Looks as far ahead as you can buy.** Sales open exactly 30 days before departure. It checks the next 3 days plus every Friday–Sunday and holiday in that window — where seats run out.
+- **Looks as far ahead as you can buy.** Sales open exactly 30 days before departure. It checks the next 3 days plus every Friday–Sunday and holiday in that window - where seats run out.
 - **Knows the calendar.** Polish holidays, long weekends (bridge days included) and when sales open for the next one.
 
 ```
@@ -43,7 +43,7 @@ CZW 24.12 🎉 Wigilia  10:03 🟨 106 · 18:04 🟩 200
 za 3 dni (01.12) · Nowy Rok: 31.12–03.01
 ```
 
-**🟩 ≥50% free · 🟨 ≥20% · 🟧 some left, buy now · 🟥 none** — the number is free 2nd-class seats on that train. A day counts as fine if *any* train has room; on holidays, even 🟨 means "buy".
+**🟩 ≥50% free · 🟨 ≥20% · 🟧 some left, buy now · 🟥 none** - the number is free 2nd-class seats on that train. A day counts as fine if *any* train has room; on holidays, even 🟨 means "buy".
 
 ## Telling it where you are
 
@@ -51,14 +51,14 @@ In the bot's chat: 📎 → **Location** (one-off, or live), or just type `/wro`
 
 ## Why this isn't a weekend scraper
 
-`api-gateway.intercity.pl` sits behind Akamai Bot Manager. Plain HTTP gets `418`. Headless Chromium — even `--headless=new` — gets silently blocked on `ebilet.intercity.pl`. Every request here runs as `fetch()` from inside a real, **visible** Chromium tab (Playwright), because that's the only thing the site doesn't flag.
+`api-gateway.intercity.pl` sits behind Akamai Bot Manager. Plain HTTP gets `418`. Headless Chromium - even `--headless=new` - gets silently blocked on `ebilet.intercity.pl`. Every request here runs as `fetch()` from inside a real, **visible** Chromium tab (Playwright), because that's the only thing the site doesn't flag.
 
 A few things learned the hard way, now baked in:
 
-- **A fresh browser context per day.** Akamai's risk score climbs with request volume *within one session* — one long-lived session got hard-blocked on day 5 of 7. Each day now gets its own clean cookies.
-- **The search endpoint's `grm` flag lies.** It's supposed to mean "seat map available." Confirmed empirically that it doesn't — a train flagged `grm=0` had a fully working seat map. Every direct connection is attempted now; the flag is ignored.
-- **Cloud IPs don't work.** GitHub Actions runners get blocked at the network level regardless of the headless workaround — the workflow stays in this repo for manual testing only, disabled as a schedule.
-- **Errors read like a person wrote them.** Akamai block, DNS hiccup, timeout, malformed API response — each gets a plain-language line on Telegram instead of a raw traceback.
+- **A fresh browser context per day.** Akamai's risk score climbs with request volume *within one session* - one long-lived session got hard-blocked on day 5 of 7. Each day now gets its own clean cookies.
+- **The search endpoint's `grm` flag lies.** It's supposed to mean "seat map available." Confirmed empirically that it doesn't - a train flagged `grm=0` had a fully working seat map. Every direct connection is attempted now; the flag is ignored.
+- **Cloud IPs don't work.** GitHub Actions runners get blocked at the network level regardless of the headless workaround - the workflow stays in this repo for manual testing only, disabled as a schedule.
+- **Errors read like a person wrote them.** Akamai block, DNS hiccup, timeout, malformed API response - each gets a plain-language line on Telegram instead of a raw traceback.
 - **Don't over-ask.** A broken day (timeout, block) is marked `brak danych` instead of sinking the whole report; it fails loudly only if *no* day worked. Plain-language errors on Telegram, bot token masked.
 
 ## Tech stack
@@ -75,7 +75,7 @@ TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... python3 intercity_checker.py
 python3 intercity_checker.py --dry-run --kierunek OBA   # print both directions, send nothing
 ```
 
-Needs a real (or virtual) display — `xvfb-run` on a headless Linux box works identically to a physical screen, headless Chromium does not. Routes live in the `ROUTES` dict; EVA/IBNR station codes transfer directly, GRM (seat-reservation) codes need a manual sniff.
+Needs a real (or virtual) display - `xvfb-run` on a headless Linux box works identically to a physical screen, headless Chromium does not. Routes live in the `ROUTES` dict; EVA/IBNR station codes transfer directly, GRM (seat-reservation) codes need a manual sniff.
 
 ## Deployment
 
@@ -89,7 +89,7 @@ sudo loginctl enable-linger $USER   # keep the timer alive without a login sessi
 
 ## Disclaimer
 
-Unofficial, unaffiliated with PKP Intercity S.A. Built on an undocumented internal API that can change without notice. Read-only — checks availability, never books or buys.
+Unofficial, unaffiliated with PKP Intercity S.A. Built on an undocumented internal API that can change without notice. Read-only - checks availability, never books or buys.
 
 ## Project status
 
@@ -97,4 +97,4 @@ Active
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).
