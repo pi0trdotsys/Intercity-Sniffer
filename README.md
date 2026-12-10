@@ -49,6 +49,8 @@ za 3 dni (01.12) · Nowy Rok: 31.12–03.01
 
 In the bot's chat: 📎 → **Location** (one-off, or live), or just type `/wro` / `/klc`. It's read at the next run and remembered, so one tap on arrival is enough.
 
+You don't have to remember: a second, browser-less timer (`zapytaj_o_lokalizacje.py`) asks on **Thursday 19:00** and **Sunday 12:00** and leaves a persistent keyboard in the chat — *send location · /wro · /klc*. One tap answers.
+
 ## Why this isn't a weekend scraper
 
 `api-gateway.intercity.pl` sits behind Akamai Bot Manager. Plain HTTP gets `418`. Headless Chromium - even `--headless=new` - gets silently blocked on `ebilet.intercity.pl`. Every request here runs as `fetch()` from inside a real, **visible** Chromium tab (Playwright), because that's the only thing the site doesn't flag.
@@ -90,13 +92,21 @@ The same suite runs on every push and pull request (`.github/workflows/tests.yml
 
 ## Deployment
 
-One `systemd --user` timer on an always-on Linux box, daily 08:00 (`deploy/`), via `xvfb-run`. The timezone is pinned in the timer (`Europe/Warsaw`), so DST is handled regardless of the host's zone.
+Two `systemd --user` timers on an always-on Linux box (`deploy/`): the report daily at 08:00 (via `xvfb-run`) and the location question Thu 19:00 / Sun 12:00. Timezones are pinned in the timers (`Europe/Warsaw`), so DST is handled regardless of the host's zone.
 
 ```bash
-cp deploy/intercity-sniffer.{service,timer} ~/.config/systemd/user/
-systemctl --user enable --now intercity-sniffer.timer
+cp deploy/intercity-*.{service,timer} ~/.config/systemd/user/
+systemctl --user enable --now intercity-sniffer.timer intercity-pytanie.timer
 sudo loginctl enable-linger $USER   # keep the timer alive without a login session
 ```
+
+## Run your own
+
+The bot is single-user by design: one Telegram bot, one chat, one location. To use it yourself, fork the repo and:
+
+1. Create a bot with [@BotFather](https://t.me/BotFather), message it once, and put the token and your chat id in `telegram.env` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) — never in git.
+2. Adjust `ROUTES` and the city coordinates in `lokalizacja.py` for your own route.
+3. Deploy as above. Use a home/residential connection: cloud IPs are blocked by intercity.pl.
 
 ## Disclaimer
 
