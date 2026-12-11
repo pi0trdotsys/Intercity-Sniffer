@@ -12,6 +12,7 @@
 ![engine](https://img.shields.io/badge/engine-Playwright-black?style=flat-square)
 ![deploy](https://img.shields.io/badge/deploy-systemd-black?style=flat-square)
 [![commit](https://img.shields.io/github/last-commit/pi0trdotsys/Intercity-Sniffer?style=flat-square&color=black)](https://github.com/pi0trdotsys/Intercity-Sniffer/commits/main)
+[![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/pi0trdotsys/Intercity-Sniffer?style=flat-square)](https://scorecard.dev/viewer/?uri=github.com/pi0trdotsys/Intercity-Sniffer)
 
 </div>
 
