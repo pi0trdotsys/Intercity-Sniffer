@@ -158,3 +158,13 @@ def test_wybierz_kierunek_bez_swiezej_lokalizacji_pokazuje_oba():
         klucze, opis = lokalizacja.wybierz_kierunek(stan, teraz=teraz)
         assert klucze == ["WRO_KLC", "KLC_WRO"]
         assert "/wro" in opis and "/klc" in opis
+
+
+def test_odswiez_zapamietuje_plan_z_komendy_jade():
+    pobierz = _pobierz_z_listy([
+        _wiadomosc(1, text="/wro", date=1000),
+        _wiadomosc(2, text="/jade 27.12", date=1798000000),
+    ])
+    stan = lokalizacja.odswiez_z_telegrama("T", CHAT, {}, pobierz=pobierz)
+    assert stan["miasto"] == "WRO"
+    assert stan["plan"].endswith("-12-27") and stan["plan_ts"] == 1798000000

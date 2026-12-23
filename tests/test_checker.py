@@ -199,6 +199,43 @@ def test_formatuj_sprzedaz():
     assert linie[1] == "dziś (23.11) · Boże Narodzenie: 23.12–27.12"
 
 
+# --- najbliższy wyjazd ------------------------------------------------------
+
+def test_najblizszy_wyjazd_pierwszy_pociag_z_miejscami_chronologicznie():
+    wyniki = {
+        SOBOTA: dzien(ZIELONY),
+        DZIS: dzien(pociag("06:00", wolne_k2=0, pojemnosc_k2=100), pociag("18:04", wolne_k2=7, pojemnosc_k2=100),
+                    pociag("20:39", wolne_k2=90, pojemnosc_k2=100)),
+    }
+    data, w = ic.najblizszy_wyjazd(wyniki)
+    assert data == DZIS and w["wolne_k2"] == 7  # kolejność dni i godzin, nie "najlepszy" pociąg
+
+
+def test_najblizszy_wyjazd_pomija_dni_z_bledem_i_bez_miejsc():
+    wyniki = {
+        DZIS: dzien(blad=True),
+        date(2026, 12, 3): dzien(CZERWONY),
+        SOBOTA: dzien(ZOLTY),
+    }
+    assert ic.najblizszy_wyjazd(wyniki)[0] == SOBOTA
+    assert ic.najblizszy_wyjazd({DZIS: dzien(CZERWONY)}) is None
+
+
+def test_formatuj_najblizszy_wyjazd_dzis_jutro_i_dalej():
+    assert ic.formatuj_najblizszy_wyjazd({DZIS: dzien(pociag("18:04", 7, 100))}, DZIS) == (
+        "🚆 Najbliższy wyjazd: dziś o 18:04 🟧 zostało 7 miejsc (7% wolnych)"
+    )
+    jutro = date(2026, 12, 3)
+    assert "jutro o 07:12 🟩" in ic.formatuj_najblizszy_wyjazd({jutro: dzien(ZIELONY)}, DZIS)
+    assert "SOB 05.12 o 07:12 🟨" in ic.formatuj_najblizszy_wyjazd({SOBOTA: dzien(ZOLTY)}, DZIS)
+
+
+def test_formatuj_najblizszy_wyjazd_brak_miejsc_albo_brak_danych():
+    assert "brak wolnych miejsc" in ic.formatuj_najblizszy_wyjazd({SOBOTA: dzien(CZERWONY)}, DZIS)
+    assert ic.formatuj_najblizszy_wyjazd({SOBOTA: dzien(blad=True)}, DZIS) is None
+    assert ic.formatuj_najblizszy_wyjazd({SOBOTA: dzien()}, DZIS) is None
+
+
 def test_formatuj_raport_pelny(monkeypatch):
     monkeypatch.setattr(random, "choice", lambda opcje: opcje[0])
     wyniki = {"WRO_KLC": {SOBOTA: dzien(POMARANCZOWY), DZIS: dzien(ZIELONY)}}
@@ -208,9 +245,47 @@ def test_formatuj_raport_pelny(monkeypatch):
     assert raport.startswith("🛒 <b>Dziś rusza sprzedaż na Boże Narodzenie")
     assert "Wrocław → Kielce: kup bilet na SOB 05.12" in raport
     assert "<b>Najbliższe dni</b>" in raport and "<b>Weekendy i święta</b>" in raport
+    assert "🚆 Najbliższy wyjazd: dziś o 07:12 🟩" in raport  # DZIS jest przed SOBOTA
     assert ic.LEGENDA in raport
     assert "📍 Wrocław &lt;test&gt;" in raport  # opis lokalizacji jest escapowany
     assert f"<blockquote>{ic.SMACZKI['kup'][0]}</blockquote>" in raport
+
+
+# --- termin wyjazdu (/jade) ---------------------------------------------------
+
+def test_werdykt_planu_kolory_i_okazje():
+    plan_dzien = date(2026, 12, 6)
+    ocena = lambda p, okazje=(): ic.werdykt_planu(TRASA, plan_dzien, dzien(p), set(okazje), DZIS)  # noqa: E731
+    assert ocena(POMARANCZOWY)[0] == "kup" and "zostało 5 miejsc" in ocena(POMARANCZOWY)[1]
+    assert ocena(ZOLTY)[0] == "obserwuj"
+    assert ocena(ZOLTY, {plan_dzien})[0] == "kup"  # w święta żółte = kupuj
+    assert ocena(ZIELONY)[0] == "spokojnie"
+    assert ocena(CZERWONY)[0] == "wyprzedane"
+    assert ocena(BEZ_DANYCH)[0] is None
+
+
+def test_werdykt_planu_brak_polaczenia_blad_i_sprzedaz_jeszcze_nie_ruszyla():
+    d = date(2026, 12, 6)
+    assert "brak bezpośredniego" in ic.werdykt_planu(TRASA, d, dzien(), set(), DZIS)[1]
+    assert ic.werdykt_planu(TRASA, d, dzien(blad=True), set(), DZIS)[0] is None
+    rodzaj, linia = ic.werdykt_planu(TRASA, date(2027, 2, 1), None, set(), DZIS)
+    assert rodzaj is None and "sprzedaż ruszy za 31 dni (02.01)" in linia
+
+
+def test_raport_z_terminem_ma_go_na_gorze_i_nie_powtarza_w_sekcjach(monkeypatch):
+    monkeypatch.setattr(random, "choice", lambda opcje: opcje[0])
+    wyniki = {"WRO_KLC": {DZIS: dzien(ZIELONY), SOBOTA: dzien(ZIELONY), date(2026, 12, 8): dzien(POMARANCZOWY)}}
+    raport = ic.formatuj_raport(["WRO_KLC"], wyniki, DZIS, "x", [], termin=date(2026, 12, 8))
+    linie = raport.splitlines()
+    assert "kup bilet na WT 08.12" in linie[0]
+    assert raport.count("WT 08.12") == 2  # werdykt + linia dnia, bez dubla w "Weekendy i święta"
+    assert "<b>Poza Twoim terminem</b>" in raport
+    assert ic.SMACZKI["kup"][0] in raport  # smaczek wg terminu, nie wg reszty dni
+
+
+def test_raport_bez_terminu_bez_zmian():
+    wyniki = {"WRO_KLC": {SOBOTA: dzien(ZIELONY)}}
+    assert "Poza Twoim terminem" not in ic.formatuj_raport(["WRO_KLC"], wyniki, DZIS, "x", [])
 
 
 def test_formatuj_raport_dwie_trasy_rozdzielone_i_najpilniejszy_smaczek(monkeypatch):
