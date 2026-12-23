@@ -27,12 +27,15 @@ your phone ──location──▶ Telegram ◀── intercity_checker.py ◀�
 Answers one question once a day - *can I take the train that day, and should I buy now?* - aimed at weekends and holidays, when everyone travels and seats (and cheap fares) vanish from day one of sales.
 
 - **The first line is the answer**, so it shows in the notification preview.
+- **Shows the nearest ride.** Right under the verdict: the first train with a free 2nd-class seat, e.g. `🚆 Najbliższy wyjazd: jutro o 18:04 🟧 zostało 7 miejsc`.
 - **Direction follows you.** Share your location with the bot (or send `/wro`, `/klc`) and it reports the way you actually need to go: in Wrocław → to Kielce, in Kielce → back. Only the city and a timestamp are stored, never coordinates. No location (or older than 14 days): both directions.
 - **Looks as far ahead as you can buy.** Sales open exactly 30 days before departure. It checks the next 3 days plus every Friday–Sunday and holiday in that window - where seats run out.
+- **Knows when you want to go.** Tell the bot `/jade 27.12` (or `/jade pt`, `/jade jutro`) and that day moves to the top of the report with its own verdict, until the day passes. `/jade brak` clears it. If sales for that day haven't opened yet, it tells you when they do.
 - **Knows the calendar.** Polish holidays, long weekends (bridge days included) and when sales open for the next one.
 
 ```
 🔥 Wrocław → Kielce: kup bilet na PT 04.12 — zostało 7 miejsc (3% wolnych)
+🚆 Najbliższy wyjazd: jutro o 09:22 🟩 zostało 129 miejsc (64% wolnych)
 
 Weekendy i święta
 PT 04.12  09:22 🟩 129 · 18:04 🟧 7 · 20:39 🟨 30
@@ -49,7 +52,7 @@ za 3 dni (01.12) · Nowy Rok: 31.12–03.01
 
 In the bot's chat: 📎 → **Location** (one-off, or live), or just type `/wro` / `/klc`. It's read at the next run and remembered, so one tap on arrival is enough.
 
-You don't have to remember: a second, browser-less timer (`zapytaj_o_lokalizacje.py`) asks on **Thursday 19:00** and **Sunday 12:00** and leaves a persistent keyboard in the chat — *send location · /wro · /klc*. One tap answers.
+You don't have to remember: a second, browser-less timer (`zapytaj_o_lokalizacje.py`) asks on **Thursday 19:00** and **Sunday 12:00** and leaves a persistent keyboard in the chat — *send location · /wro · /klc · /jade pt · /jade sob · /jade nd · /jade brak*. One tap answers both "where are you?" and "when do you want to go?".
 
 ## Why this isn't a weekend scraper
 
@@ -75,6 +78,7 @@ playwright install chromium
 
 TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... python3 intercity_checker.py
 python3 intercity_checker.py --dry-run --kierunek OBA   # print both directions, send nothing
+python3 intercity_checker.py --dry-run --na 27.12       # same, with 27.12 as your travel date
 ```
 
 Needs a real (or virtual) display - `xvfb-run` on a headless Linux box works identically to a physical screen, headless Chromium does not. Routes live in the `ROUTES` dict; EVA/IBNR station codes transfer directly, GRM (seat-reservation) codes need a manual sniff.

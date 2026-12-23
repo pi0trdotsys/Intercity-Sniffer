@@ -6,7 +6,8 @@ powrotem).
 Lokalizację bot dostaje od samego użytkownika w Telegramie: załącznik
 "Lokalizacja" (jednorazowo albo na żywo) albo komenda /wro, /klc. Przy każdym
 uruchomieniu czytamy nowe wiadomości przez getUpdates i zapamiętujemy w pliku
-stanu tylko miasto i czas - nie współrzędne. Telegram trzyma niepotwierdzone
+stanu tylko miasto i czas - nie współrzędne. Tą samą drogą przychodzi komenda
+/jade z terminem wyjazdu (patrz plan.py). Telegram trzyma niepotwierdzone
 aktualizacje ok. doby, więc stan jest potrzebny, żeby kierunek przeżył dłuższą
 przerwę między udostępnieniami.
 """
@@ -18,6 +19,8 @@ import time
 from pathlib import Path
 
 import requests
+
+import plan
 
 # nazwa, szerokość, długość geograficzna (centrum miasta)
 MIASTA = {
@@ -113,6 +116,7 @@ def odswiez_z_telegrama(token: str, chat_id: str, stan: dict,
             znaleziono = _miasto_z_wiadomosci(wiadomosc)
             if znaleziono and czas >= stan.get("ts", 0):
                 stan.update(miasto=znaleziono[0], ts=czas, zrodlo=znaleziono[1])
+            plan.zastosuj(stan, wiadomosc, czas)  # /jade - termin wyjazdu
     stan["offset"] = offset
     return stan
 

@@ -68,6 +68,7 @@ from playwright.sync_api import sync_playwright
 
 import kalendarz
 import lokalizacja
+import plan
 
 API_BASE = "https://api-gateway.intercity.pl"
 FORMAT_DATY = "%Y-%m-%d %H:%M:%S"
@@ -458,6 +459,72 @@ def werdykt(trasa: dict, dni_wyniki: dict[date, dict], dni_okazji: set[date], dz
     return "brak", f"⚠️ {skrot}: brak danych z Intercity"
 
 
+def najblizszy_wyjazd(dni_wyniki: dict[date, dict]) -> tuple[date, dict] | None:
+    """Pierwszy (chronologicznie) pociąg z wolnym miejscem w 2. klasie - czyli
+    realna, najbliższa okazja do wyjazdu. W odróżnieniu od werdyktu uwzględnia
+    też dzisiaj (odjechane pociągi są odfiltrowane już przy zbieraniu danych)
+    i nie ocenia pilności zakupu, tylko mówi "kiedy da się pojechać"."""
+    for dzien in sorted(dni_wyniki):
+        wynik = dni_wyniki[dzien]
+        if wynik["blad"]:
+            continue
+        for w in sorted(wynik["pociagi"], key=lambda w: _czas(w["pociag"]["dataWyjazdu"])):
+            if w["wolne_k2"] > 0:
+                return dzien, w
+    return None
+
+
+def formatuj_najblizszy_wyjazd(dni_wyniki: dict[date, dict], dzis: date) -> str | None:
+    """Linia "🚆 Najbliższy wyjazd ..." albo None, gdy nie mamy żadnych danych
+    (same błędy / brak połączeń) - wtedy nie udajemy, że wiemy."""
+    znaleziony = najblizszy_wyjazd(dni_wyniki)
+    if znaleziony:
+        dzien, w = znaleziony
+        godzina = _czas(w["pociag"]["dataWyjazdu"]).strftime("%H:%M")
+        za_dni = (dzien - dzis).days
+        kiedy = _kiedy(za_dni) if za_dni <= 1 else _etykieta_dnia(dzien)
+        return (
+            f"🚆 Najbliższy wyjazd: {kiedy} o {godzina} {kolor_pociagu(w)} "
+            f"{_zostalo(w['wolne_k2'], udzial_pociagu(w))}"
+        )
+    if any(not wynik["blad"] and wynik["pociagi"] for wynik in dni_wyniki.values()):
+        return "🚆 Najbliższy wyjazd: brak wolnych miejsc w sprawdzanych dniach"
+    return None
+
+
+def werdykt_planu(trasa: dict, dzien: date, wynik: dict | None, dni_okazji: set[date],
+                  dzis: date) -> tuple[str | None, str]:
+    """Pierwsza linia raportu, gdy użytkownik podał termin ("/jade"): odpowiedź
+    o JEGO dniu. Zwraca (rodzaj, linia); rodzaj None = nie ma czego oceniać
+    (sprzedaż jeszcze nie ruszyła albo brak danych), więc nie nadpisuje
+    smaczku ogólnego werdyktu. wynik None = dzień poza oknem przedsprzedaży."""
+    skrot, etykieta = trasa["skrot"], _etykieta_dnia(dzien)
+    if wynik is None:
+        otwarcie = dzien - timedelta(days=kalendarz.OKNO_PRZEDSPRZEDAZY)
+        return None, (
+            f"🎯 {skrot}: {etykieta} - sprzedaż ruszy {_kiedy((otwarcie - dzis).days)} "
+            f"({otwarcie:%d.%m})"
+        )
+    if wynik["blad"]:
+        return None, f"⚠️ {skrot}: brak danych na {etykieta}"
+    if not wynik["pociagi"]:
+        return None, f"🎯 {skrot}: {etykieta} - brak bezpośredniego połączenia"
+    najlepszy = najlepszy_pociag(wynik["pociagi"])
+    kolor = kolor_pociagu(najlepszy)
+    if kolor == "⬜":
+        return None, f"⚠️ {skrot}: brak danych o miejscach na {etykieta}"
+    if kolor == "🟥":
+        return "wyprzedane", f"⛔ {skrot}: {etykieta} wyprzedane"
+    if kolor == "🟧" or (kolor == "🟨" and dzien in dni_okazji):
+        return "kup", (
+            f"🔥 {skrot}: kup bilet na {etykieta} - "
+            f"{_zostalo(najlepszy['wolne_k2'], udzial_pociagu(najlepszy))}"
+        )
+    if kolor == "🟨":
+        return "obserwuj", f"👀 {skrot}: {etykieta} - miejsc ubywa"
+    return "spokojnie", f"✅ {skrot}: na {etykieta} miejsc dużo, nic nie goni"
+
+
 def formatuj_dzien(dzien: date, wynik: dict, dzis: date, swieta: dict[date, str]) -> str:
     etykieta = f"<b>{_etykieta_dnia(dzien)}</b>"
     if dzien in swieta:
@@ -471,12 +538,32 @@ def formatuj_dzien(dzien: date, wynik: dict, dzis: date, swieta: dict[date, str]
 
 
 def formatuj_blok(klucz: str, dni_wyniki: dict[date, dict], dzis: date,
-                  swieta: dict[date, str], dni_okazji: set[date]) -> tuple[list[str], str]:
-    rodzaj, linia = werdykt(ROUTES[klucz], dni_wyniki, dni_okazji, dzis)
-    najblizsze = {d: w for d, w in dni_wyniki.items() if (d - dzis).days < kalendarz.NAJBLIZSZE_DNI}
-    pozostale = {d: w for d, w in dni_wyniki.items() if d not in najblizsze}
+                  swieta: dict[date, str], dni_okazji: set[date],
+                  termin: date | None = None) -> tuple[list[str], str]:
+    """Blok jednego kierunku. Z terminem ("/jade") jego dzień idzie na górę,
+    z własnym werdyktem, a reszta raportu go nie powtarza."""
+    trasa = ROUTES[klucz]
+    wynik_terminu = dni_wyniki.get(termin) if termin else None
+    inne = {d: w for d, w in dni_wyniki.items() if d != termin}
+    rodzaj, linia = werdykt(trasa, inne, dni_okazji, dzis)
+    najblizsze = {d: w for d, w in inne.items() if (d - dzis).days < kalendarz.NAJBLIZSZE_DNI}
+    pozostale = {d: w for d, w in inne.items() if d not in najblizsze}
 
-    linie = [f"<b>{html.escape(linia)}</b>"]
+    wyjazd = formatuj_najblizszy_wyjazd(dni_wyniki, dzis)
+    linie = []
+    if termin:
+        rodzaj_terminu, linia_terminu = werdykt_planu(trasa, termin, wynik_terminu, dni_okazji, dzis)
+        linie.append(f"<b>{html.escape(linia_terminu)}</b>")
+        if wynik_terminu:
+            linie.append(formatuj_dzien(termin, wynik_terminu, dzis, swieta))
+        if wyjazd:
+            linie.append(wyjazd)
+        linie.extend(["", "<b>Poza Twoim terminem</b>", html.escape(linia)])
+        rodzaj = rodzaj_terminu or rodzaj
+    else:
+        linie.append(f"<b>{html.escape(linia)}</b>")
+        if wyjazd:
+            linie.append(wyjazd)
     if najblizsze:
         linie.extend(["", "<b>Najbliższe dni</b>"])
         linie.extend(formatuj_dzien(d, w, dzis, swieta) for d, w in najblizsze.items())
@@ -520,10 +607,13 @@ LEGENDA = "<i>🟩 dużo · 🟨 obserwuj · 🟧 kup teraz · 🟥 brak · licz
 
 
 def formatuj_raport(trasy: list[str], wyniki: dict[str, dict[date, dict]], dzis: date,
-                    opis_lokalizacji: str, sprzedaz: list[dict]) -> str:
+                    opis_lokalizacji: str, sprzedaz: list[dict], termin: date | None = None) -> str:
     ostatni = dzis + timedelta(days=kalendarz.OKNO_PRZEDSPRZEDAZY)
     swieta = kalendarz.swieta_w_zakresie(dzis, ostatni)
     dni_okazji = kalendarz.dni_okazji(dzis, ostatni)
+    if termin:  # termin może wypadać poza oknem - święta i okazje liczymy też dla niego
+        swieta = swieta | kalendarz.swieta_w_zakresie(termin, termin)
+        dni_okazji = dni_okazji | kalendarz.dni_okazji(termin, termin)
 
     linie = []
     if sprzedaz and sprzedaz[0]["za_dni"] <= 1:
@@ -536,7 +626,7 @@ def formatuj_raport(trasy: list[str], wyniki: dict[str, dict[date, dict]], dzis:
 
     rodzaje = []
     for numer, klucz in enumerate(trasy):
-        blok, rodzaj = formatuj_blok(klucz, wyniki[klucz], dzis, swieta, dni_okazji)
+        blok, rodzaj = formatuj_blok(klucz, wyniki[klucz], dzis, swieta, dni_okazji, termin)
         rodzaje.append(rodzaj)
         if numer:
             linie.extend(["", "━━━━━━━━━━━━━━━━━━━━━━", ""])
@@ -647,7 +737,13 @@ def _parsuj_argumenty() -> argparse.Namespace:
         "--kierunek", type=str.upper, default=os.environ.get("INTERCITY_ROUTE") or None,
         help=f"wymuś kierunek ({', '.join(ROUTES)} albo OBA) zamiast wybierać go po lokalizacji",
     )
+    parser.add_argument(
+        "--na", metavar="TERMIN",
+        help="termin wyjazdu (np. 27.12, pt, jutro) zamiast zapamiętanego z /jade; do testów",
+    )
     args = parser.parse_args()
+    if args.na and not plan.parsuj_termin(args.na, datetime.now(kalendarz.STREFA).date()):
+        parser.error(f"nie rozumiem terminu {args.na!r}; przykłady: 27.12, pt, jutro")
     if args.kierunek and args.kierunek not in (*ROUTES, "OBA"):
         parser.error(f"nieznany kierunek {args.kierunek!r}; dostępne: {', '.join(ROUTES)}, OBA")
     return args
@@ -675,6 +771,13 @@ def wybierz_trasy(args: argparse.Namespace) -> tuple[list[str], str]:
     return lokalizacja.wybierz_kierunek(stan)
 
 
+def wybierz_termin(args: argparse.Namespace, dzis: date) -> date | None:
+    """Termin wyjazdu: --na albo zapamiętany z komendy /jade (jeśli nie minął)."""
+    if args.na:
+        return plan.parsuj_termin(args.na, dzis)
+    return plan.aktualny(lokalizacja.wczytaj_stan(), dzis)
+
+
 def main() -> None:
     args = _parsuj_argumenty()
     teraz = datetime.now(kalendarz.STREFA).replace(tzinfo=None)
@@ -683,11 +786,14 @@ def main() -> None:
     trasy = list(ROUTES)
     try:
         trasy, opis_lokalizacji = wybierz_trasy(args)
+        termin = wybierz_termin(args, dzis)
         dni = kalendarz.dni_do_sprawdzenia(dzis)
+        if termin and termin <= dzis + timedelta(days=kalendarz.OKNO_PRZEDSPRZEDAZY):
+            dni = sorted({*dni, termin})  # dalej sprzedaż jeszcze nie ruszyła - nie ma czego pytać
         sprzedaz = kalendarz.sprzedaz_rusza(dzis)
         print(f"kierunki: {', '.join(trasy)} | dni do sprawdzenia: {len(dni)}", flush=True)
         wyniki = zbierz_wyniki(trasy, dni, teraz)
-        wiadomosc = formatuj_raport(trasy, wyniki, dzis, opis_lokalizacji, sprzedaz)
+        wiadomosc = formatuj_raport(trasy, wyniki, dzis, opis_lokalizacji, sprzedaz, termin)
     except Exception as wyjatek:  # noqa: BLE001 - to ma polecieć na Telegram, nie zniknąć w cronie
         pelny_traceback = _zamaskuj_sekrety(traceback.format_exc())
         print(pelny_traceback, flush=True)
