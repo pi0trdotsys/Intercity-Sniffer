@@ -3,6 +3,7 @@ logs/
 __pycache__/
 *.pyc
 .env
+telegram.env
 .DS_Store
 state.json
 state.tmp

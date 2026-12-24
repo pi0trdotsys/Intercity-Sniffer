@@ -76,7 +76,7 @@ A few things learned the hard way, now baked in:
 - **The search endpoint's `grm` flag lies.** It's supposed to mean "seat map available." Confirmed empirically that it doesn't - a train flagged `grm=0` had a fully working seat map. Every direct connection is attempted now; the flag is ignored.
 - **Cloud IPs don't work.** GitHub Actions runners get blocked at the network level regardless of the headless workaround - the workflow stays in this repo for manual testing only, disabled as a schedule.
 - **Errors read like a person wrote them.** Akamai block, DNS hiccup, timeout, malformed API response - each gets a plain-language line on Telegram instead of a raw traceback.
-- **Don't over-ask.** A broken day (timeout, block) is marked `brak danych` instead of sinking the whole report; it fails loudly only if *no* day worked. Plain-language errors on Telegram, bot token masked.
+- **Don't over-ask.** A broken day is marked `brak danych` (timeout) or `🚫 blokada` (Akamai block) instead of sinking the whole report, and a blocked day never counts as sold out or as free; it fails loudly only if *no* day worked. Plain-language errors on Telegram, bot token masked.
 
 ## Tech stack
 

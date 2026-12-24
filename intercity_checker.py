@@ -141,6 +141,11 @@ class CheckError(Exception):
     pass
 
 
+class Blokada(CheckError):
+    """HTTP 418 mimo ponowień: Akamai odmówił odpowiedzi. Nie mówi to nic
+    o miejscach, więc nie może trafić do raportu jako brak biletów."""
+
+
 MAX_PROBY_418 = 4  # nawet oficjalny frontend intercity.pl dostaje czasem 418
                     # (sensor/challenge Akamai) przy pierwszej próbie i po prostu ponawia
 
@@ -152,7 +157,8 @@ def fetch(page, url: str, method: str = "GET", body: dict | None = None) -> str:
             time.sleep(1.0 * proba)
             continue
         if result["status"] >= 400:
-            raise CheckError(f"{method} {url} -> HTTP {result['status']}: {result['text'][:300]}")
+            rodzaj_bledu = Blokada if result["status"] == 418 else CheckError
+            raise rodzaj_bledu(f"{method} {url} -> HTTP {result['status']}: {result['text'][:300]}")
         time.sleep(PAUZA_MIEDZY_ZAPYTANIAMI)
         return result["text"]
 
@@ -298,12 +304,19 @@ def sprawdz_dzien(page, trasa: dict, dzien: date, od_godziny: datetime | None) -
     for pociag in kandydaci:
         try:
             pociagi.append(sprawdz_pociag(page, trasa, pociag))
+        except Blokada as wyjatek:
+            # blokada dotyczy całej sesji, nie tego pociągu - o reszcie dnia nie
+            # wiemy nic i nie zgadujemy; bez żadnego pociągu dzień jest nieudany
+            if not pociagi:
+                raise
+            print(f"    -> blokada przy pociągu {pociag['nrPociagu']}, reszta dnia niesprawdzona: {wyjatek}", flush=True)
+            return {"pociagi": pociagi, "blad": None, "blokada": True}
         except CheckError as wyjatek:
             # to konkretne połączenie faktycznie nie ma danych o miejscach -
             # pomijamy TYLKO je, zamiast wywalać cały raport (patrz
             # wybierz_polaczenia_dnia: "grm" nie mówi, czy dane istnieją)
             print(f"    -> pociąg {pociag['nrPociagu']} bez danych o miejscach: {wyjatek}", flush=True)
-    return {"pociagi": pociagi, "blad": None}
+    return {"pociagi": pociagi, "blad": None, "blokada": False}
 
 
 MAX_PROBY_GOTO = 3  # strona/API bywają chwilowo wolne lub przeciążone - kilka prób zamiast od razu się poddawać
@@ -356,7 +369,9 @@ def zbierz_wyniki(trasy: list[str], dni: list[date], teraz: datetime) -> dict[st
                 pierwszy_wyjatek = pierwszy_wyjatek or wyjatek
                 print(f"    -> dzień {dzien.isoformat()} bez danych: {wyjatek!r}", flush=True)
                 for klucz in trasy:
-                    wyniki[klucz].setdefault(dzien, {"pociagi": [], "blad": repr(wyjatek)})
+                    wyniki[klucz].setdefault(dzien, {
+                        "pociagi": [], "blad": repr(wyjatek), "blokada": isinstance(wyjatek, Blokada),
+                    })
             finally:
                 context.close()
         browser.close()
@@ -431,10 +446,17 @@ def werdykt(trasa: dict, dni_wyniki: dict[date, dict], dni_okazji: set[date], dz
     """Pierwsza linia raportu - odpowiedź na "czy mogę jechać i czy już
     kupować", widoczna w podglądzie powiadomienia. Zwraca (rodzaj, linia).
     Dzisiejszy dzień pomijamy: werdykt służy planowaniu zakupu, a dziś widać
-    i tak w sekcji "Najbliższe dni"."""
+    i tak w sekcji "Najbliższe dni". Dnia przerwanego blokadą nie oceniamy,
+    nawet gdy część pociągów sprawdzono: w pozostałych mogą być miejsca."""
     ocenione = []
+    zablokowane = 0
     for dzien, wynik in dni_wyniki.items():
-        if dzien == dzis or wynik["blad"] or not wynik["pociagi"]:
+        if dzien == dzis:
+            continue
+        if wynik["blokada"]:
+            zablokowane += 1
+            continue
+        if wynik["blad"] or not wynik["pociagi"]:
             continue
         najlepszy = najlepszy_pociag(wynik["pociagi"])
         kolor = kolor_pociagu(najlepszy)
@@ -454,8 +476,13 @@ def werdykt(trasa: dict, dni_wyniki: dict[date, dict], dni_okazji: set[date], dz
         return "wyprzedane", f"⛔ {skrot}: {_etykieta_dnia(wyprzedane[0])} wyprzedane"
     if obserwuj:
         return "obserwuj", f"👀 {skrot}: {_etykieta_dnia(obserwuj[0])} — miejsc ubywa"
+    if ocenione and zablokowane:
+        ile = "1 dnia" if zablokowane == 1 else f"{zablokowane} dni"
+        return "blokada", f"⚠️ {skrot}: miejsc dużo, ale przez blokadę nie sprawdzono {ile}"
     if ocenione:
         return "spokojnie", f"✅ {skrot}: miejsc dużo, nic nie goni"
+    if zablokowane:
+        return "blokada", f"🚫 {skrot}: Intercity zablokowało sprawdzanie, dane są niepełne"
     return "brak", f"⚠️ {skrot}: brak danych z Intercity"
 
 
@@ -483,11 +510,16 @@ def formatuj_najblizszy_wyjazd(dni_wyniki: dict[date, dict], dzis: date) -> str 
         godzina = _czas(w["pociag"]["dataWyjazdu"]).strftime("%H:%M")
         za_dni = (dzien - dzis).days
         kiedy = _kiedy(za_dni) if za_dni <= 1 else _etykieta_dnia(dzien)
+        # w zablokowanym wcześniejszym dniu też mogły być miejsca
+        znany = " znany" if any(d < dzien and wynik["blokada"] for d, wynik in dni_wyniki.items()) else ""
         return (
-            f"🚆 Najbliższy wyjazd: {kiedy} o {godzina} {kolor_pociagu(w)} "
+            f"🚆 Najbliższy{znany} wyjazd: {kiedy} o {godzina} {kolor_pociagu(w)} "
             f"{_zostalo(w['wolne_k2'], udzial_pociagu(w))}"
         )
-    if any(not wynik["blad"] and wynik["pociagi"] for wynik in dni_wyniki.values()):
+    wyniki = dni_wyniki.values()
+    if any(not wynik["blad"] and not wynik["blokada"] and wynik["pociagi"] for wynik in wyniki):
+        if any(wynik["blokada"] for wynik in wyniki):
+            return "🚆 Najbliższy wyjazd: brak wolnych miejsc w dniach, które udało się sprawdzić"
         return "🚆 Najbliższy wyjazd: brak wolnych miejsc w sprawdzanych dniach"
     return None
 
@@ -505,6 +537,8 @@ def werdykt_planu(trasa: dict, dzien: date, wynik: dict | None, dni_okazji: set[
             f"🎯 {skrot}: {etykieta} - sprzedaż ruszy {_kiedy((otwarcie - dzis).days)} "
             f"({otwarcie:%d.%m})"
         )
+    if wynik["blokada"]:
+        return "blokada", f"🚫 {skrot}: Intercity zablokowało sprawdzanie na {etykieta}, dane są niepełne"
     if wynik["blad"]:
         return None, f"⚠️ {skrot}: brak danych na {etykieta}"
     if not wynik["pociagi"]:
@@ -529,6 +563,10 @@ def formatuj_dzien(dzien: date, wynik: dict, dzis: date, swieta: dict[date, str]
     etykieta = f"<b>{_etykieta_dnia(dzien)}</b>"
     if dzien in swieta:
         etykieta += f" 🎉 <i>{html.escape(swieta[dzien])}</i>"
+    if wynik["blokada"]:
+        opisy = [opis_pociagu(w) for w in wynik["pociagi"]]
+        opisy.append(f"🚫 <i>blokada, {'reszty ' if opisy else ''}nie sprawdzono</i>")
+        return f"{etykieta}  " + " · ".join(opisy)
     if wynik["blad"]:
         return f"{etykieta}  ⚠️ <i>brak danych</i>"
     if not wynik["pociagi"]:
@@ -602,7 +640,9 @@ SMACZKI = {
         "Nic nie goni. Kup, kiedy zechcesz.",
     ],
 }
-RANGA_RODZAJU = ["kup", "wyprzedane", "obserwuj", "spokojnie", "brak"]  # od najpilniejszego
+# Od najpilniejszego; "blokada" jest przed "spokojnie", żeby raport z niepełnymi
+# danymi nie kończył się uspokajającym smaczkiem.
+RANGA_RODZAJU = ["kup", "wyprzedane", "obserwuj", "blokada", "spokojnie", "brak"]
 LEGENDA = "<i>🟩 dużo · 🟨 obserwuj · 🟧 kup teraz · 🟥 brak · liczba = wolne miejsca w 2. klasie</i>"
 
 
@@ -694,9 +734,10 @@ def _zamaskuj_sekrety(tekst: str) -> str:
 def zbuduj_wiadomosc_bledu(wyjatek: Exception, pelny_traceback: str, trasy: list[str]) -> str:
     tekst_wyjatku = _zamaskuj_sekrety(str(wyjatek))
 
-    if isinstance(wyjatek, CheckError) and "418" in tekst_wyjatku:
+    if isinstance(wyjatek, Blokada):
         opis = (
             "🚫 <b>Akamai zablokował zapytanie (HTTP 418)</b>\n"
+            "Nie wiadomo, czy są wolne miejsca. "
             "Ochrona antybotowa intercity.pl chwilowo odmówiła dostępu - zdarza się, "
             "zwłaszcza po wielu zapytaniach w krótkim czasie. Kolejne uruchomienie zwykle wraca do normy."
         )
