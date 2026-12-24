@@ -1,0 +1,5 @@
+-r requirements.in
+-c requirements.txt
+pytest
+# pytest needs it on Windows only. It is listed so that the hashed file also installs there.
+colorama
