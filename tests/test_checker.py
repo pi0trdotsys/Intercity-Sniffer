@@ -1,7 +1,8 @@
 import json
 import random
 from argparse import Namespace
-from datetime import date
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 import requests
@@ -19,8 +20,8 @@ def pociag(godzina="07:12", wolne_k2=0, pojemnosc_k2=0, wolne_k1=None):
     }
 
 
-def dzien(*pociagi, blad=False):
-    return {"pociagi": list(pociagi), "blad": blad}
+def dzien(*pociagi, blad=False, blokada=False):
+    return {"pociagi": list(pociagi), "blad": blad, "blokada": blokada}
 
 
 ZIELONY = pociag(wolne_k2=80, pojemnosc_k2=100)
@@ -317,8 +318,13 @@ def test_zamaskuj_sekrety(monkeypatch):
 
 
 def test_wiadomosc_bledu_418():
-    tekst = ic.zbuduj_wiadomosc_bledu(ic.CheckError("HTTP 418"), "Traceback...", ["WRO_KLC"])
+    tekst = ic.zbuduj_wiadomosc_bledu(ic.Blokada("HTTP 418"), "Traceback...", ["WRO_KLC"])
     assert "Akamai" in tekst and "Wrocław → Kielce" in tekst and "<pre>Traceback...</pre>" in tekst
+
+
+def test_wiadomosc_bledu_nie_myli_numeru_pociagu_z_blokada():
+    tekst = ic.zbuduj_wiadomosc_bledu(ic.CheckError("GET .../IC/4180/ -> HTTP 500: x"), "tb", ["WRO_KLC"])
+    assert "Akamai" not in tekst and "HTTP 500" in tekst
 
 
 def test_wiadomosc_bledu_siec_timeout_i_json():
@@ -405,3 +411,148 @@ def test_wybierz_trasy_blad_telegrama_nie_blokuje_raportu(monkeypatch, capsys):
     wyjscie = capsys.readouterr().out
     assert "nie udało się odświeżyć lokalizacji" in wyjscie
     assert "SEKRET" not in wyjscie  # token zamaskowany w logu
+
+
+# --- blokada (HTTP 418) to nie brak biletów -----------------------------------
+
+class StronaIntercity:
+    """Zamiast Chromium: odpowiada na fetch(), a od wskazanego pociągu albo wyszukiwania dnia blokuje."""
+
+    ODJAZDY = ["07:12", "11:30", "18:04"]
+
+    def __init__(self, wolne=0, blokada_od=None, blokada_wyszukiwania_od=None):
+        self.wolne, self.blokada_od = wolne, blokada_od
+        self.wyszukiwania = iter(range(100))
+        self.blokada_wyszukiwania_od = 100 if blokada_wyszukiwania_od is None else blokada_wyszukiwania_od
+
+    def evaluate(self, _js, zapytanie):
+        url, body = zapytanie["url"], zapytanie["body"]
+        zablokowane = {"status": 418, "text": "I'm a teapot"}
+        if url.endswith("/Pociagi"):
+            if next(self.wyszukiwania) >= self.blokada_wyszukiwania_od:
+                return zablokowane
+            dzien = body["dataWyjazdu"][:10]
+            pociagi = [{"nrPociagu": 6300 + i, "kategoriaPociagu": "IC", "dataWyjazdu": f"{dzien} {g}:00",
+                        "dataPrzyjazdu": f"{dzien} 23:00:00"} for i, g in enumerate(self.ODJAZDY)]
+            return {"status": 200, "text": json.dumps({"polaczenia": [{"pociagi": [p]} for p in pociagi]})}
+        if "/grm/sklad/" in url:
+            numer = int(url.split("/IC/")[1].split("/")[0]) - 6300
+            if self.blokada_od is not None and numer >= self.blokada_od:
+                return zablokowane
+            return {"status": 200, "text": json.dumps({"klasa2": [1], "wagonySchemat": {"1": "S"}})}
+        miejsca = "".join(
+            f'<g aria-label="Miejsce {n} klasa 2, okno, {"Wolne" if n <= self.wolne else "Niedostepne"}">'
+            f'<image status="{int(n <= self.wolne)}"/></g>' for n in range(1, 101)
+        )
+        return {"status": 200, "text": miejsca}
+
+
+@pytest.fixture
+def uruchom(monkeypatch):
+    """Cały main() bez przeglądarki, Intercity i Telegrama; zwraca wysłane wiadomości."""
+    teraz = datetime.now(ic.kalendarz.STREFA)
+    jutro, pojutrze = (teraz.date() + timedelta(days=n) for n in (1, 2))
+
+    class Przegladarka:
+        chromium = property(lambda self: self)
+        launch = new_context = lambda self, **_k: self
+        close = lambda self: None  # noqa: E731
+        __enter__ = lambda self: self  # noqa: E731
+        __exit__ = lambda self, *_a: None  # noqa: E731
+
+    def _uruchom(*strony, termin=False, kierunek="WRO_KLC"):
+        kolejne, wyslane = iter(strony), []
+        monkeypatch.setattr(ic, "sync_playwright", Przegladarka)
+        monkeypatch.setattr(ic, "zaladuj_strone", lambda _context: next(kolejne))
+        monkeypatch.setattr(ic.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(ic.kalendarz, "dni_do_sprawdzenia", lambda _dzis: [jutro, pojutrze][:len(strony)])
+        monkeypatch.setattr(ic.kalendarz, "sprzedaz_rusza", lambda _dzis: [])
+        monkeypatch.setattr(ic, "wybierz_termin", lambda _args, _dzis: jutro if termin else None)
+        monkeypatch.setattr(ic, "_parsuj_argumenty", lambda: args(kierunek, dry_run=False))
+        monkeypatch.setattr(ic, "wyslij_telegram", wyslane.append)
+        ic.main()
+        assert len(wyslane) == 1
+        return wyslane[0]
+
+    return _uruchom
+
+
+FALSZYWE = ["brak bezpośredniego", "wyprzedane", "kup bilet", "nic nie goni", "brak wolnych miejsc w sprawdzanych"]
+
+
+@pytest.mark.parametrize("termin", [False, True])
+def test_blokada_przy_wszystkich_pociagach_to_osobny_komunikat(uruchom, termin):
+    wiadomosc = uruchom(StronaIntercity(blokada_od=0), StronaIntercity(blokada_od=0), termin=termin)
+    assert "Akamai zablokował" in wiadomosc
+    assert not [f for f in FALSZYWE if f in wiadomosc]
+
+
+def test_blokada_wyszukiwarki_to_ten_sam_komunikat(uruchom):
+    assert "Akamai zablokował" in uruchom(StronaIntercity(blokada_wyszukiwania_od=0))
+
+
+@pytest.mark.parametrize("wolne", [0, 5])
+def test_blokada_w_polowie_dnia_nie_daje_werdyktu_z_polowy_pociagow(uruchom, wolne):
+    # sprawdzony tylko pierwszy z trzech pociągów: reszta może mieć mnóstwo miejsc
+    wiadomosc = uruchom(StronaIntercity(wolne=wolne, blokada_od=1))
+    assert wiadomosc.startswith("<b>🚫 Wrocław → Kielce: Intercity zablokowało sprawdzanie")
+    assert not [f for f in FALSZYWE if f in wiadomosc]
+    assert f"07:12 {'🟧 5' if wolne else '🟥 0'} · 🚫" in wiadomosc  # to, co wiadomo, zostaje w raporcie
+    assert "<blockquote>" not in wiadomosc
+
+
+def test_zablokowany_termin_mowi_o_blokadzie(uruchom):
+    wiadomosc = uruchom(StronaIntercity(blokada_od=0), StronaIntercity(wolne=80), termin=True)
+    o_terminie, _o_reszcie = wiadomosc.split("<b>Poza Twoim terminem</b>")
+    assert "zablokowało sprawdzanie" in o_terminie.splitlines()[0]
+    assert "🚫 <i>blokada, nie sprawdzono</i>" in o_terminie
+    assert not [f for f in FALSZYWE if f in o_terminie]
+    assert "<blockquote>" not in wiadomosc
+
+
+@pytest.mark.parametrize("zablokowany", [0, 1])
+def test_zablokowany_dzien_nie_pozwala_uspokajac(uruchom, zablokowany):
+    strony = [StronaIntercity(wolne=80), StronaIntercity(wolne=80)]
+    strony[zablokowany] = StronaIntercity(blokada_od=0)
+    wiadomosc = uruchom(*strony)
+    assert "miejsc dużo, ale przez blokadę nie sprawdzono 1 dnia" in wiadomosc.splitlines()[0]
+    assert not [f for f in FALSZYWE if f in wiadomosc]
+    assert "07:12 🟩 80" in wiadomosc and "<blockquote>" not in wiadomosc
+    # wolny pociąg jest "najbliższy" tylko wtedy, gdy sprawdzono wszystkie wcześniejsze dni
+    assert ("Najbliższy znany wyjazd" in wiadomosc) == (zablokowany == 0)
+
+
+def test_blokada_drugiego_kierunku_nie_psuje_pierwszego(uruchom):
+    wiadomosc = uruchom(StronaIntercity(wolne=80, blokada_wyszukiwania_od=1), kierunek="OBA")
+    tam, powrot = wiadomosc.split("━━━━━━━━━━━━━━━━━━━━━━")
+    assert tam.startswith("<b>✅ Wrocław → Kielce: miejsc dużo, nic nie goni")
+    assert powrot.strip().startswith("<b>🚫 Kielce → Wrocław: Intercity zablokowało sprawdzanie")
+    assert "<blockquote>" not in wiadomosc
+
+
+def test_wyprzedany_dzien_obok_zablokowanego(uruchom):
+    wiadomosc = uruchom(StronaIntercity(wolne=0), StronaIntercity(blokada_od=0))
+    assert "wyprzedane" in wiadomosc.splitlines()[0]  # ten dzień sprawdzono w całości
+    assert "brak wolnych miejsc w sprawdzanych dniach" not in wiadomosc
+    assert "brak wolnych miejsc w dniach, które udało się sprawdzić" in wiadomosc
+
+
+def test_pojedyncze_418_jest_ponawiane(monkeypatch):
+    monkeypatch.setattr(ic.time, "sleep", lambda _s: None)
+    odpowiedzi = [{"status": 418, "text": ""}] * (ic.MAX_PROBY_418 - 1) + [{"status": 200, "text": "ok"}]
+    strona = Namespace(evaluate=lambda *_a: odpowiedzi.pop(0))
+    assert ic.fetch(strona, "https://x") == "ok"
+
+
+def test_pociag_bez_danych_dalej_nie_kosztuje_calego_dnia(monkeypatch):
+    """Inny błąd niż blokada (np. 404 z /grm/sklad) znaczy tylko: ten pociąg nie ma mapy miejsc."""
+    monkeypatch.setattr(ic.time, "sleep", lambda _s: None)
+    strona = StronaIntercity(wolne=50)
+    prawdziwe = strona.evaluate
+    strona.evaluate = lambda js, z: {"status": 404, "text": ""} if "/IC/6301/" in z["url"] else prawdziwe(js, z)
+    wynik = ic.sprawdz_dzien(strona, TRASA, SOBOTA, None)
+    assert [w["pociag"]["nrPociagu"] for w in wynik["pociagi"]] == [6300, 6302] and not wynik["blad"]
+
+
+def test_plik_z_tokenem_jest_ignorowany_przez_gita():
+    assert "telegram.env" in (Path(ic.__file__).parent / ".gitignore").read_text(encoding="utf-8").splitlines()
