@@ -19,9 +19,9 @@ Everyone travels on weekends and holidays, so seats and cheap fares disappear fr
 
 ## Screenshots
 
-<img src="docs/screenshots/report.png" width="440" alt="Daily report in Polish with made-up numbers. The first line says to buy a ticket for Wednesday 23 December because 14 seats are left. Below are the nearest ride, the next days, weekends and holidays with the free seats on each train, and the start of sales for New Year">
+<img src="docs/screenshots/report-en.png" width="440" alt="Daily report with made-up numbers. The first line says to buy a ticket for Wednesday 23 December because 14 seats are left. Below are the nearest ride, the next days, weekends and holidays with the free seats on each train, and the start of sales for New Year">
 
-This is the report for a trip on 23 December, printed by the program with made-up numbers. The bot writes in Polish; the first line says "buy a ticket for Wednesday 23 December, 14 seats left (6% free)".
+This is the report for a trip on 23 December, printed by the program with made-up numbers. The bot writes in Polish or English; see [Language](#language).
 
 The number next to a train is the count of its free 2nd-class seats. The colour shows how many seats are still free: 🟩 at least 50%, 🟨 at least 20%, 🟧 the last ones, buy now, 🟥 none.
 
@@ -30,11 +30,11 @@ The number next to a train is the count of its free 2nd-class seats. The colour 
 - **The answer comes first:** the first line says whether to buy now, and it is visible in the notification preview. A day is fine if at least one train has room.
 - **Nearest ride:** the second line shows the first train with a free 2nd-class seat.
 - **The right direction:** in Wrocław you get trains to Kielce, in Kielce the way back. You share your location with the bot or send `/wro` or `/klc`.
-- **Your travel date:** send `/jade 27.12` and that day moves to the top with its own verdict until it passes. If sales have not started yet, the message says when they will.
+- **Your travel date:** send `/go 27.12` and that day moves to the top with its own verdict until it passes. If sales have not started yet, the message says when they will.
 - **The whole sales window:** tickets go on sale 30 days before departure. The bot checks today, the next two days, and every Friday, Saturday, Sunday and holiday in that window.
 - **Polish holidays:** it knows public holidays and long weekends with bridge days, tells you to buy earlier for them and announces when sales start for the next one.
 - **Reminder:** on Thursday evening and Sunday at noon the bot asks where you are and when you want to go. One tap on a button is enough.
-- **Honest about gaps:** a day that could not be checked is marked as `brak danych` (no data) or `🚫 blokada` (blocked), never as sold out or free. Errors arrive on Telegram in plain language, without the bot token.
+- **Honest about gaps:** a day that could not be checked is marked as `no data` or `🚫 blocked`, never as sold out or free. Errors arrive on Telegram in plain language, without the bot token.
 
 ## Getting started
 
@@ -47,7 +47,7 @@ git clone https://github.com/pi0trdotsys/Intercity-Sniffer.git
 cd Intercity-Sniffer
 pip install -r requirements.txt
 playwright install chromium
-python3 intercity_checker.py --dry-run --kierunek OBA
+INTERCITY_LANG=en python3 intercity_checker.py --dry-run --kierunek OBA
 ```
 
 A Chromium window opens during the check. It has to be visible, because the site blocks a hidden (headless) browser. On a server without a screen, `xvfb-run` gives it a virtual one.
@@ -71,6 +71,8 @@ Create a bot with [@BotFather](https://t.me/BotFather) and send it one message. 
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
 ```
+
+The bot writes in Polish. For English add the line `INTERCITY_LANG=en` to the same file.
 
 Then turn the timers on:
 
@@ -96,16 +98,26 @@ ssh user@host 'cd ~/intercity-sniffer && xvfb-run -a venv/bin/python3 intercity_
 
 **Where you are:** in the chat with the bot choose 📎 → **Location** (once or live), or type `/wro` or `/klc`. The bot remembers the city, so one tap on arrival is enough. If it knows nothing newer than 14 days, it shows both directions.
 
-**When you want to go:** send `/jade` with a date.
+**When you want to go:** send `/go` with a date. `/jade` means the same, and both understand Polish and English words, whatever language the bot writes in.
 
 | You type | It means |
 |---|---|
-| `/jade 27.12`, `/jade 27.12.2026`, `/jade 2026-12-27` | that date; without a year, the next time it comes |
-| `/jade pt` (`pn` `wt` `sr` `czw` `pt` `sob` `nd`) | the next Friday (Monday to Sunday), never today |
-| `/jade dzis`, `/jade jutro`, `/jade pojutrze` | today, tomorrow, the day after tomorrow |
-| `/jade brak` | forget the date |
+| `/go 27.12`, `/go 27.12.2026`, `/go 2026-12-27` | that date (day, then month); without a year, the next time it comes |
+| `/go fri` (`mon` `tue` `wed` `thu` `fri` `sat` `sun`) | the next Friday (Monday to Sunday), never today |
+| `/go today`, `/go tomorrow` | today, tomorrow |
+| `/go none` | forget the date |
 
 The bot does not answer right away: it reads your messages when it prepares the next report. A date it does not understand is ignored and the previous one stays.
+
+### Language
+
+The reports, questions and error messages are in Polish unless you set `INTERCITY_LANG=en`. In the server setup above it goes into `telegram.env`; by hand, put it before the command:
+
+```bash
+INTERCITY_LANG=en python3 intercity_checker.py --dry-run --kierunek OBA
+```
+
+The names of stations stay in Polish.
 
 **Options for running it by hand:**
 
@@ -113,12 +125,12 @@ The bot does not answer right away: it reads your messages when it prepares the 
 |---|---|
 | `--dry-run` | prints the report instead of sending it and does not save anything |
 | `--kierunek OBA` | sets the direction: `WRO_KLC`, `KLC_WRO` or `OBA` (both) |
-| `--na 27.12` | uses this travel date instead of the one from `/jade` |
+| `--na 27.12` | uses this travel date instead of the one from `/go` |
 
 ## How it works
 
 ```
-your phone ──location, /jade──▶ Telegram ◀──report── intercity_checker.py ◀── visible Chromium ◀── ebilet.intercity.pl
+your phone ──location, /go────▶ Telegram ◀──report── intercity_checker.py ◀── visible Chromium ◀── ebilet.intercity.pl
                                                         (direction)           (Playwright)        (undocumented API)
 ```
 
@@ -157,7 +169,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests cover the holiday calendar, location and travel dates, verdicts, the report, error messages and hiding the token. They need no network, browser or Telegram bot. GitHub Actions runs them on every pull request.
+The tests cover the holiday calendar, location and travel dates, verdicts, the report, error messages in both languages and hiding the token. They need no network, browser or Telegram bot. GitHub Actions runs them on every pull request.
 
 ## Project status
 
@@ -165,7 +177,6 @@ Active. Known limitations:
 
 - It uses an internal API without documentation, which can change without notice.
 - It checks only direct trains between Wrocław Główny and Kielce.
-- The messages are in Polish only.
 
 ## License
 

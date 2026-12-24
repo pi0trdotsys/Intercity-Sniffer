@@ -72,6 +72,8 @@ TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
 ```
 
+Bot pisze po polsku. Jeśli wolisz angielski, dopisz w tym samym pliku `INTERCITY_LANG=en`.
+
 Potem włącz timery:
 
 ```bash
@@ -106,6 +108,10 @@ ssh user@host 'cd ~/intercity-sniffer && xvfb-run -a venv/bin/python3 intercity_
 | `/jade brak` | zapomnij termin |
 
 Bot nie odpowiada od razu: czyta wiadomości, gdy przygotowuje następny raport. Terminu, którego nie rozumie, nie bierze pod uwagę i zostaje przy poprzednim.
+
+### Język
+
+Raporty, pytania i komunikaty o błędach są po polsku, a z ustawieniem `INTERCITY_LANG=en` po angielsku. Na serwerze wpisz je do `telegram.env`, a przy ręcznym uruchamianiu przed poleceniem. Komenda `/go` znaczy to samo co `/jade`, a obie rozumieją też angielskie słowa (`fri`, `tomorrow`, `none`).
 
 **Opcje przy ręcznym uruchamianiu:**
 
@@ -165,7 +171,6 @@ Aktywny. Znane ograniczenia:
 
 - Korzysta z wewnętrznego API bez dokumentacji, które może się zmienić bez uprzedzenia.
 - Sprawdza tylko bezpośrednie pociągi między stacjami Wrocław Główny i Kielce.
-- Wiadomości są tylko po polsku.
 
 ## Licencja
 
