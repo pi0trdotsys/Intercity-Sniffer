@@ -12,8 +12,8 @@ from datetime import date, datetime, timedelta
 
 import kalendarz
 
-KOMENDY = {"/jade"}
-BRAK = {"brak", "nie", "-", "kasuj", "anuluj"}
+KOMENDY = {"/jade", "/go"}  # po angielsku /go; oba działają zawsze, niezależnie od języka
+BRAK = {"brak", "nie", "-", "kasuj", "anuluj", "none", "no", "cancel", "clear"}
 
 _BEZ_OGONKOW = str.maketrans("ąćęłńóśźż", "acelnoszz")
 
@@ -26,8 +26,10 @@ _DNI_TYGODNIA = {
     "pt": 4, "pia": 4, "piatek": 4,
     "sob": 5, "sobota": 5,
     "nd": 6, "ndz": 6, "niedz": 6, "niedziela": 6,
+    "mon": 0, "monday": 0, "tue": 1, "tuesday": 1, "wed": 2, "wednesday": 2, "thu": 3, "thursday": 3,
+    "fri": 4, "friday": 4, "sat": 5, "saturday": 5, "sun": 6, "sunday": 6,
 }
-_WZGLEDNE = {"dzis": 0, "dzisiaj": 0, "jutro": 1, "pojutrze": 2}
+_WZGLEDNE = {"dzis": 0, "dzisiaj": 0, "jutro": 1, "pojutrze": 2, "today": 0, "tomorrow": 1}
 _DATA_ISO = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})$")
 _DATA_PL = re.compile(r"^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2}|\d{4}))?$")
 

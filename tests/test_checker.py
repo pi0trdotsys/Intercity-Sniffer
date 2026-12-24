@@ -247,9 +247,9 @@ def test_formatuj_raport_pelny(monkeypatch):
     assert "Wrocław → Kielce: kup bilet na SOB 05.12" in raport
     assert "<b>Najbliższe dni</b>" in raport and "<b>Weekendy i święta</b>" in raport
     assert "🚆 Najbliższy wyjazd: dziś o 07:12 🟩" in raport  # DZIS jest przed SOBOTA
-    assert ic.LEGENDA in raport
+    assert ic.LEGENDA[0] in raport
     assert "📍 Wrocław &lt;test&gt;" in raport  # opis lokalizacji jest escapowany
-    assert f"<blockquote>{ic.SMACZKI['kup'][0]}</blockquote>" in raport
+    assert f"<blockquote>{ic.SMACZKI['kup'][0][0]}</blockquote>" in raport
 
 
 # --- termin wyjazdu (/jade) ---------------------------------------------------
@@ -281,7 +281,7 @@ def test_raport_z_terminem_ma_go_na_gorze_i_nie_powtarza_w_sekcjach(monkeypatch)
     assert "kup bilet na WT 08.12" in linie[0]
     assert raport.count("WT 08.12") == 2  # werdykt + linia dnia, bez dubla w "Weekendy i święta"
     assert "<b>Poza Twoim terminem</b>" in raport
-    assert ic.SMACZKI["kup"][0] in raport  # smaczek wg terminu, nie wg reszty dni
+    assert ic.SMACZKI["kup"][0][0] in raport  # smaczek wg terminu, nie wg reszty dni
 
 
 def test_raport_bez_terminu_bez_zmian():
@@ -298,7 +298,7 @@ def test_formatuj_raport_dwie_trasy_rozdzielone_i_najpilniejszy_smaczek(monkeypa
     raport = ic.formatuj_raport(["WRO_KLC", "KLC_WRO"], wyniki, DZIS, "stopka", [])
     assert "━━━━━━━━━━━━━━━━━━━━━━" in raport
     assert "Sprzedaż rusza" not in raport
-    assert ic.SMACZKI["wyprzedane"][0] in raport  # wyprzedane pilniejsze niż spokojnie
+    assert ic.SMACZKI["wyprzedane"][0][0] in raport  # wyprzedane pilniejsze niż spokojnie
 
 
 def test_formatuj_raport_bez_smaczka_dla_braku_danych():

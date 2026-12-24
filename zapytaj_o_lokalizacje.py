@@ -18,6 +18,7 @@ import requests
 import kalendarz
 import lokalizacja
 import plan
+from jezyk import dzien_miesiaca, po_angielsku, tr
 
 
 def main() -> None:
@@ -26,17 +27,20 @@ def main() -> None:
     miasto = stan.get("miasto")
     if miasto in lokalizacja.MIASTA:
         wiek = lokalizacja._wiek(time.time() - stan.get("ts", 0))
-        znane = f"Ostatnio: {lokalizacja.MIASTA[miasto][0]} ({wiek})."
+        znane = f"{tr('Ostatnio', 'Last known')}: {lokalizacja.MIASTA[miasto][0]} ({wiek})."
     else:
-        znane = "Nie znam jeszcze Twojej lokalizacji."
+        znane = tr("Nie znam jeszcze Twojej lokalizacji.", "I do not know your location yet.")
     termin = plan.aktualny(stan, datetime.now(kalendarz.STREFA).date())
-    plan_znany = f"Plan: {termin:%d.%m}." if termin else "Nie wiem jeszcze, kiedy chcesz jechać."
+    plan_znany = f"Plan: {dzien_miesiaca(termin)}." if termin else tr(
+        "Nie wiem jeszcze, kiedy chcesz jechać.", "I do not know yet when you want to go.",
+    )
+    komendy = ["/go fri", "/go sat", "/go sun", "/go none"] if po_angielsku() else ["/jade pt", "/jade sob", "/jade nd", "/jade brak"]
     klawiatura = {
         "keyboard": [
-            [{"text": "📍 Wyślij lokalizację", "request_location": True}],
+            [{"text": tr("📍 Wyślij lokalizację", "📍 Send my location"), "request_location": True}],
             [{"text": "/wro"}, {"text": "/klc"}],
-            [{"text": "/jade pt"}, {"text": "/jade sob"}, {"text": "/jade nd"}],
-            [{"text": "/jade brak"}],
+            [{"text": k} for k in komendy[:3]],
+            [{"text": komendy[3]}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -45,11 +49,15 @@ def main() -> None:
         f"https://api.telegram.org/bot{token}/sendMessage",
         data={
             "chat_id": chat_id,
-            "text": (
+            "text": tr(
                 f"Gdzie jesteś? {znane}\n"
                 f"Kiedy byś chciał jechać? {plan_znany}\n"
                 "Dotknij przycisku (albo napisz np. /jade 27.12), a raport pokaże "
-                "właściwy kierunek i Twój termin."
+                "właściwy kierunek i Twój termin.",
+                f"Where are you? {znane}\n"
+                f"When do you want to go? {plan_znany}\n"
+                "Tap a button (or type, for example, /go 27.12) and the report will show "
+                "the right direction and your date.",
             ),
             "reply_markup": json.dumps(klawiatura),
         },

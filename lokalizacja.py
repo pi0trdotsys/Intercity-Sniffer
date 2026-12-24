@@ -21,6 +21,7 @@ from pathlib import Path
 import requests
 
 import plan
+from jezyk import tr
 
 # nazwa, szerokość, długość geograficzna (centrum miasta)
 MIASTA = {
@@ -124,10 +125,10 @@ def odswiez_z_telegrama(token: str, chat_id: str, stan: dict,
 def _wiek(sekundy: float) -> str:
     godziny = sekundy / 3600
     if godziny < 1:
-        return "przed chwilą"
+        return tr("przed chwilą", "just now")
     if godziny < 48:
-        return f"{int(godziny)} godz. temu"
-    return f"{int(godziny // 24)} dni temu"
+        return tr(f"{int(godziny)} godz. temu", f"{int(godziny)} h ago")
+    return tr(f"{int(godziny // 24)} dni temu", f"{int(godziny // 24)} days ago")
 
 
 def wybierz_kierunek(stan: dict, teraz: float | None = None) -> tuple[list[str], str]:
@@ -136,8 +137,10 @@ def wybierz_kierunek(stan: dict, teraz: float | None = None) -> tuple[list[str],
     miasto = stan.get("miasto")
     wiek = teraz - stan.get("ts", 0)
     if miasto in KIERUNKI and wiek <= MAKS_WIEK_S:
-        return [KIERUNKI[miasto]], f"📍 {MIASTA[miasto][0]} (dane: {_wiek(wiek)})"
-    return list(KIERUNKI.values()), (
+        return [KIERUNKI[miasto]], f"📍 {MIASTA[miasto][0]} ({tr('dane', 'as of')}: {_wiek(wiek)})"
+    return list(KIERUNKI.values()), tr(
         "📍 Nie znam Twojej lokalizacji, więc pokazuję oba kierunki. Wyślij mi ją w "
-        "Telegramie (📎 → Lokalizacja) albo napisz /wro lub /klc."
+        "Telegramie (📎 → Lokalizacja) albo napisz /wro lub /klc.",
+        "📍 I do not know where you are, so both directions are shown. Send me your location in "
+        "Telegram (📎 → Location) or type /wro or /klc.",
     )
