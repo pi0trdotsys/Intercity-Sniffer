@@ -299,7 +299,7 @@ def sprawdz_dzien(page, trasa: dict, dzien: date, od_godziny: datetime | None) -
         kandydaci = [p for p in kandydaci if _czas(p["dataWyjazdu"]) > od_godziny]
     print(f"    -> {trasa['skrot']}: {tr('bezpośrednie połączenia do sprawdzenia', 'direct trains to check')}: {len(kandydaci)}", flush=True)
 
-    pociagi = []
+    pociagi, blad = [], None
     for pociag in kandydaci:
         try:
             pociagi.append(sprawdz_pociag(page, trasa, pociag))
@@ -317,11 +317,13 @@ def sprawdz_dzien(page, trasa: dict, dzien: date, od_godziny: datetime | None) -
             # to konkretne połączenie faktycznie nie ma danych o miejscach -
             # pomijamy TYLKO je, zamiast wywalać cały raport (patrz
             # wybierz_polaczenia_dnia: "grm" nie mówi, czy dane istnieją)
+            blad = blad or repr(wyjatek)
             print("    -> " + tr(
                 f"pociąg {pociag['nrPociagu']} bez danych o miejscach: {wyjatek}",
                 f"no seat data for train {pociag['nrPociagu']}: {wyjatek}",
             ), flush=True)
-    return {"pociagi": pociagi, "blad": None, "blokada": False}
+    # pociągi są, tylko o żadnym nic nie wiemy: to brak danych, a nie "brak bezpośredniego"
+    return {"pociagi": pociagi, "blad": None if pociagi else blad, "blokada": False}
 
 
 MAX_PROBY_GOTO = 3  # strona/API bywają chwilowo wolne lub przeciążone - kilka prób zamiast od razu się poddawać

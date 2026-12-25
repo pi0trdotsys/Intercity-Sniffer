@@ -554,5 +554,16 @@ def test_pociag_bez_danych_dalej_nie_kosztuje_calego_dnia(monkeypatch):
     assert [w["pociag"]["nrPociagu"] for w in wynik["pociagi"]] == [6300, 6302] and not wynik["blad"]
 
 
+@pytest.mark.parametrize("status", [403, 404, 500])
+@pytest.mark.parametrize("termin", [False, True])
+def test_blad_przy_wszystkich_pociagach_to_brak_danych_a_nie_brak_pociagu(uruchom, status, termin):
+    strona = StronaIntercity(wolne=50)
+    prawdziwe = strona.evaluate
+    strona.evaluate = lambda js, z: {"status": status, "text": ""} if "/grm/" in z["url"] else prawdziwe(js, z)
+    wiadomosc = uruchom(strona, StronaIntercity(wolne=80), termin=termin)
+    assert "brak danych" in wiadomosc and "07:12 🟩 80" in wiadomosc
+    assert "brak bezpośredniego" not in wiadomosc
+
+
 def test_plik_z_tokenem_jest_ignorowany_przez_gita():
     assert "telegram.env" in (Path(ic.__file__).parent / ".gitignore").read_text(encoding="utf-8").splitlines()
